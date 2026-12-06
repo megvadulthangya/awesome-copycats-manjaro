@@ -19,6 +19,73 @@ local BUS_INTERFACE = "org.x.clockenstein.Calendar.Service"
 local ALARM_HELPER  = "/usr/local/bin/clockenstein-awesome-alarms"
 local EVENT_REPLY   = GLib.VariantType.new("(a(sssbxxx))")
 
+-- The panel-alarm choice belongs to the AwesomeWM user configuration, not
+-- Clockenstein's shared alarm database.
+local PANEL_ALARM_DIR = GLib.get_user_config_dir() .. "/awesome"
+local PANEL_ALARM_FILE = PANEL_ALARM_DIR .. "/clockenstein-panel-alarm"
+
+local function ensure_panel_alarm_directory()
+    local ok, result = pcall(
+        GLib.mkdir_with_parents,
+        PANEL_ALARM_DIR,
+        tonumber("700", 8)
+    )
+    if not ok then
+        return nil, tostring(result)
+    end
+    if tonumber(result) ~= 0 then
+        return nil, "Could not create user configuration directory: " .. PANEL_ALARM_DIR
+    end
+    return true
+end
+
+local function load_panel_alarm_id()
+    local file = io.open(PANEL_ALARM_FILE, "r")
+    if not file then
+        return nil
+    end
+
+    local value = file:read("*l")
+    file:close()
+    value = tostring(value or ""):match("^%s*(.-)%s*$")
+    return value ~= "" and value or nil
+end
+
+local function store_panel_alarm_id(alarm_id)
+    local directory_ok, directory_error = ensure_panel_alarm_directory()
+    if not directory_ok then
+        return nil, tostring(directory_error)
+    end
+
+    local temporary_file = PANEL_ALARM_FILE .. ".tmp"
+    local file, open_error = io.open(temporary_file, "w")
+    if not file then
+        return nil, tostring(open_error)
+    end
+
+    local value = alarm_id and (tostring(alarm_id) .. "\n") or "\n"
+    local write_ok, write_error = file:write(value)
+    if not write_ok then
+        file:close()
+        os.remove(temporary_file)
+        return nil, tostring(write_error)
+    end
+
+    local close_ok, close_error = file:close()
+    if not close_ok then
+        os.remove(temporary_file)
+        return nil, tostring(close_error)
+    end
+
+    local rename_ok, rename_error = os.rename(temporary_file, PANEL_ALARM_FILE)
+    if not rename_ok then
+        os.remove(temporary_file)
+        return nil, tostring(rename_error)
+    end
+
+    return true
+end
+
 local WEEKDAY_KEYS = { "mon", "tue", "wed", "thu", "fri", "sat", "sun" }
 local WEEKDAY_NAMES = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }
 local WEEKDAY_INDEX = {
@@ -282,6 +349,8 @@ function M.new(clock, options)
         default_sound = "/usr/share/clockenstein/sounds/notification.oga",
         event_error = nil,
         alarm_error = nil,
+        panel_alarm_id = load_panel_alarm_id(),
+        panel_alarm_error = nil,
         page = "calendar",
         selected_date = os.date("*t"),
         month_year = os.date("%Y"),
@@ -560,6 +629,29 @@ function M:run_helper(arguments, callback)
     end)
 end
 
+function M:set_panel_alarm(alarm_id)
+    local selected_id = alarm_id ~= nil and tostring(alarm_id) or nil
+    if selected_id == self.panel_alarm_id then
+        selected_id = nil
+    end
+
+    local saved, save_error = store_panel_alarm_id(selected_id)
+    if not saved then
+        naughty.notify({
+            title = "Clockenstein",
+            text = "Could not save the panel alarm selection: " .. tostring(save_error),
+        })
+        return
+    end
+
+    self.panel_alarm_id = selected_id
+    self.panel_alarm_error = nil
+
+    if self.page == "alarms" and self.popup.visible then
+        self:render_body()
+    end
+end
+
 function M:refresh_alarms()
     self:run_helper({ "list" }, function(success, result)
         if not success then
@@ -571,6 +663,26 @@ function M:refresh_alarms()
         self.alarms = result.alarms or {}
         self.next_alarm = result.next_alarm
         self.default_sound = result.default_sound or self.default_sound
+
+        if self.panel_alarm_id then
+            local selected_alarm_exists = false
+            for _, alarm in ipairs(self.alarms) do
+                if tostring(alarm.id) == tostring(self.panel_alarm_id) then
+                    selected_alarm_exists = true
+                    break
+                end
+            end
+
+            if not selected_alarm_exists then
+                self.panel_alarm_id = nil
+                local saved, save_error = store_panel_alarm_id(nil)
+                if not saved then
+                    self.panel_alarm_error = tostring(save_error)
+                else
+                    self.panel_alarm_error = nil
+                end
+            end
+        end
 
         if self.next_alarm then
             local label = escape_markup(self.next_alarm.time or "")
@@ -940,6 +1052,42 @@ function M:render_alarms()
         return tostring(a.time or "") < tostring(b.time or "")
     end)
 
+    local selected_panel_alarm
+    for _, alarm in ipairs(alarms) do
+        if self.panel_alarm_id and tostring(alarm.id) == tostring(self.panel_alarm_id) then
+            selected_panel_alarm = alarm
+            break
+        end
+    end
+
+    if selected_panel_alarm then
+        local selected_label = tostring(selected_panel_alarm.label or "")
+        if selected_label == "" then
+            selected_label = "Alarm"
+        end
+        self.body:add(make_text(
+            "Panel alarm: " .. selected_label .. " · click its button again to clear",
+            colors.accent, 9, true
+        ))
+    elseif #alarms == 0 then
+        self.body:add(make_text(
+            "Create an alarm, then select it for the clock-panel quick toggle.",
+            colors.muted, 8, false
+        ))
+    else
+        self.body:add(make_text(
+            "Select one alarm for the clock-panel quick toggle.",
+            colors.muted, 8, false
+        ))
+    end
+
+    if self.panel_alarm_error then
+        self.body:add(make_text(
+            "Could not update the panel alarm setting: " .. self.panel_alarm_error,
+            colors.red, 8, false
+        ))
+    end
+
     for _, alarm in ipairs(alarms) do
         local entry = wibox.layout.fixed.vertical()
         entry.spacing = 3
@@ -972,6 +1120,17 @@ function M:render_alarms()
         actions:add(make_button("Delete", function()
             self:confirm_delete_alarm(alarm)
         end, colors, false))
+
+        local is_panel_alarm = self.panel_alarm_id ~= nil
+            and tostring(self.panel_alarm_id) == tostring(alarm.id)
+        actions:add(make_button(
+            is_panel_alarm and "Panel alarm ✓" or "Set as panel",
+            function()
+                self:set_panel_alarm(alarm.id)
+            end,
+            colors,
+            is_panel_alarm
+        ))
         entry:add(actions)
 
         local row_background = wibox.container.background(
