@@ -371,8 +371,9 @@ function M.new(clock, options)
         end,
     })
 
-    self.widget:connect_signal("mouse::enter", function()
-        self:show()
+    self.widget:connect_signal("mouse::enter", function(_, geometry)
+        self.anchor_geometry = geometry
+        self:show(geometry)
     end)
     self.widget:connect_signal("mouse::leave", function()
         self.close_timer:start()
@@ -385,12 +386,12 @@ function M.new(clock, options)
             self.close_timer:start()
         end
     end)
-    self.widget:connect_signal("button::press", function(_, _, _, button)
+    self.widget:connect_signal("button::press", function(_, _, _, button, _, geometry)
         if button == 1 then
             if self.popup.visible then
                 self.popup.visible = false
             else
-                self:show()
+                self:show(geometry)
             end
         end
     end)
@@ -453,9 +454,22 @@ function M:subscribe_dbus()
     end)
 end
 
-function M:show()
+function M:show(anchor_geometry)
     self.close_timer:stop()
-    self.popup:move_next_to()
+
+    -- mouse::enter and button::press provide the geometry entry for this widget
+    -- from wibox:find_widgets(). Use it as the popup anchor instead of the mouse.
+    anchor_geometry = anchor_geometry or self.anchor_geometry
+    if type(anchor_geometry) ~= "table"
+        or type(anchor_geometry.x) ~= "number"
+        or type(anchor_geometry.y) ~= "number"
+        or type(anchor_geometry.width) ~= "number"
+        or type(anchor_geometry.height) ~= "number" then
+        return
+    end
+
+    self.anchor_geometry = anchor_geometry
+    self.popup:move_next_to(anchor_geometry)
     self.popup.visible = true
     self:refresh_alarms()
 
