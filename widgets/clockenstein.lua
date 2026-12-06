@@ -63,20 +63,28 @@ local function make_text(value, color, size, bold)
     return widget
 end
 
-local function make_button(label, callback, colors, active, width)
+local function make_button(label, callback, colors, active, width, horizontal_padding)
     local text = make_text(label, active and colors.bg or colors.fg, 10, true)
     text.align = "center"
     text.valign = "center"
 
+    -- Keep horizontal padding INSIDE the rounded background. The outer
+    -- margin below remains responsible only for spacing between buttons.
+    local padding = horizontal_padding or 0
+    local padded_text = wibox.container.margin(text, padding, padding, 0, 0)
+
     local background = wibox.container.background(
-        text,
+        padded_text,
         active and colors.accent or colors.bg_alt,
         gears.shape.rounded_rect
     )
+
     local button = wibox.container.margin(background, 6, 6, 3, 3)
+
     if width then
         button.forced_width = width
     end
+
     button:buttons(gears.table.join(awful.button({}, 1, callback)))
     return button
 end
@@ -314,8 +322,10 @@ function M.new(clock, options)
 
     local tabs = wibox.layout.fixed.horizontal()
     tabs.spacing = 4
-    tabs:add(make_button("Calendar", function() self:set_page("calendar") end, self.colors, true))
-    tabs:add(make_button("Alarms", function() self:set_page("alarms") end, self.colors, false))
+    tabs:add(make_button("Calendar", function() self:set_page("calendar") end,
+        self.colors, true, nil, 12))
+    tabs:add(make_button("Alarms", function() self:set_page("alarms") end,
+        self.colors, false, nil, 12))
     self.tabs = tabs
 
     self.form_label = make_text("", self.colors.accent, 10, true)
@@ -494,9 +504,9 @@ function M:render_tabs()
     end
     self.tabs:reset()
     self.tabs:add(make_button("Calendar", function() self:set_page("calendar") end,
-        self.colors, self.page == "calendar"))
+        self.colors, self.page == "calendar", nil, 12))
     self.tabs:add(make_button("Alarms", function() self:set_page("alarms") end,
-        self.colors, self.page == "alarms"))
+        self.colors, self.page == "alarms", nil, 12))
 end
 
 function M:set_page(page)
