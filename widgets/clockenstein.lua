@@ -51,6 +51,71 @@ local function load_panel_alarm_id()
     return value ~= "" and value or nil
 end
 
+local PANEL_DISPLAY_FILE = PANEL_ALARM_DIR .. "/clockenstein-panel-display"
+
+local function load_panel_display_options()
+    local options = {
+        show_icon = true,
+        show_time = true,
+    }
+
+    local file = io.open(PANEL_DISPLAY_FILE, "r")
+    if not file then
+        return options
+    end
+
+    for line in file:lines() do
+        local key, value = line:match("^([%w_]+)=([01])$")
+        if key == "show_icon" then
+            options.show_icon = value == "1"
+        elseif key == "show_time" then
+            options.show_time = value == "1"
+        end
+    end
+    file:close()
+
+    return options
+end
+
+local function store_panel_display_options(options)
+    local directory_ok, directory_error = ensure_panel_alarm_directory()
+    if not directory_ok then
+        return nil, tostring(directory_error)
+    end
+
+    local temporary_file = PANEL_DISPLAY_FILE .. ".tmp"
+    local file, open_error = io.open(temporary_file, "w")
+    if not file then
+        return nil, tostring(open_error)
+    end
+
+    local value = string.format(
+        "show_icon=%d\nshow_time=%d\n",
+        options.show_icon and 1 or 0,
+        options.show_time and 1 or 0
+    )
+    local write_ok, write_error = file:write(value)
+    if not write_ok then
+        file:close()
+        os.remove(temporary_file)
+        return nil, tostring(write_error)
+    end
+
+    local close_ok, close_error = file:close()
+    if not close_ok then
+        os.remove(temporary_file)
+        return nil, tostring(close_error)
+    end
+
+    local rename_ok, rename_error = os.rename(temporary_file, PANEL_DISPLAY_FILE)
+    if not rename_ok then
+        os.remove(temporary_file)
+        return nil, tostring(rename_error)
+    end
+
+    return true
+end
+
 local function store_panel_alarm_id(alarm_id)
     local directory_ok, directory_error = ensure_panel_alarm_directory()
     if not directory_ok then
@@ -351,6 +416,7 @@ function M.new(clock, options)
         alarm_error = nil,
         panel_alarm_id = load_panel_alarm_id(),
         panel_alarm_error = nil,
+        panel_display = load_panel_display_options(),
         page = "calendar",
         selected_date = os.date("*t"),
         month_year = os.date("%Y"),
@@ -376,11 +442,26 @@ function M.new(clock, options)
     }
 
     self.widget = wibox.layout.fixed.horizontal()
-    self.widget.spacing = 2
-    self.alarm_indicator = make_text("", self.colors.accent, 10, true)
-    self.alarm_indicator.valign = "center"
-    self.widget:add(clock)
-    self.widget:add(self.alarm_indicator)
+    self.widget.spacing = 4
+
+    self.clock_area = wibox.container.background(clock)
+    self.widget:add(self.clock_area)
+
+    local alarm_panel_content = wibox.layout.fixed.horizontal()
+    alarm_panel_content.spacing = 4
+
+    self.alarm_icon = make_text("◷", self.colors.accent, 12, true)
+    self.alarm_icon.align = "center"
+    self.alarm_icon.valign = "center"
+    alarm_panel_content:add(self.alarm_icon)
+
+    self.alarm_time = make_text("", self.colors.accent, 9, true)
+    self.alarm_time.valign = "center"
+    alarm_panel_content:add(self.alarm_time)
+
+    self.alarm_panel = wibox.container.margin(alarm_panel_content, 3, 3, 0, 0)
+    self.alarm_panel.visible = false
+    self.widget:add(self.alarm_panel)
 
     self.title_label = make_text("Clockenstein", self.colors.fg, 12, true)
     self.body = wibox.layout.fixed.vertical()
@@ -470,21 +551,31 @@ function M.new(clock, options)
     self.widget:connect_signal("mouse::leave", function()
         self.close_timer:start()
     end)
+    self.clock_area:connect_signal("button::press", function(_, _, _, button, _, geometry)
+        if button == 1 then
+            if self.popup.visible then
+                self.popup.visible = false
+            else
+                self:show(geometry or self.anchor_geometry)
+            end
+        end
+    end)
+    self.alarm_panel:connect_signal("mouse::enter", function(_, geometry)
+        self.alarm_anchor_geometry = geometry or self.anchor_geometry
+        self:show_alarm_page(self.alarm_anchor_geometry)
+    end)
+    self.alarm_panel:connect_signal("button::press", function(_, _, _, button, _, geometry)
+        if button == 1 then
+            self.alarm_anchor_geometry = geometry or self.alarm_anchor_geometry
+            self:toggle_panel_alarm()
+        end
+    end)
     self.popup:connect_signal("mouse::enter", function()
         self.close_timer:stop()
     end)
     self.popup:connect_signal("mouse::leave", function()
         if not self.form_active then
             self.close_timer:start()
-        end
-    end)
-    self.widget:connect_signal("button::press", function(_, _, _, button, _, geometry)
-        if button == 1 then
-            if self.popup.visible then
-                self.popup.visible = false
-            else
-                self:show(geometry)
-            end
         end
     end)
 
@@ -646,10 +737,113 @@ function M:set_panel_alarm(alarm_id)
 
     self.panel_alarm_id = selected_id
     self.panel_alarm_error = nil
+    self:update_panel_indicator()
 
     if self.page == "alarms" and self.popup.visible then
         self:render_body()
     end
+end
+
+function M:set_panel_display_option(option, value)
+    if option ~= "show_icon" and option ~= "show_time" then
+        return
+    end
+
+    local previous = self.panel_display[option]
+    self.panel_display[option] = value == true
+
+    local saved, save_error = store_panel_display_options(self.panel_display)
+    if not saved then
+        self.panel_display[option] = previous
+        naughty.notify({
+            title = "Clockenstein",
+            text = "Could not save panel display settings: " .. tostring(save_error),
+        })
+        return
+    end
+
+    self:update_panel_indicator()
+    if self.page == "alarms" and self.popup.visible then
+        self:render_body()
+    end
+end
+
+function M:get_panel_alarm()
+    if not self.panel_alarm_id then
+        return nil
+    end
+
+    for _, alarm in ipairs(self.alarms or {}) do
+        if tostring(alarm.id) == tostring(self.panel_alarm_id) then
+            return alarm
+        end
+    end
+
+    return nil
+end
+
+function M:update_panel_indicator()
+    local alarm = self:get_panel_alarm()
+    local show_icon = self.panel_display.show_icon
+    local show_time = self.panel_display.show_time
+
+    self.alarm_panel.visible = alarm ~= nil and (show_icon or show_time)
+    self.alarm_icon.visible = alarm ~= nil and show_icon
+    self.alarm_time.visible = alarm ~= nil and show_time
+
+    if not alarm then
+        self.alarm_icon:set_text("◷")
+        self.alarm_time:set_text("")
+        return
+    end
+
+    local color = alarm.enabled and self.colors.accent or self.colors.muted
+    self.alarm_icon:set_markup(
+        '<span foreground="' .. color .. '">◷</span>'
+    )
+    self.alarm_time:set_markup(
+        '<span foreground="' .. color .. '">' .. escape_markup(alarm.time or "") .. '</span>'
+    )
+end
+
+function M:show_alarm_page(anchor_geometry)
+    self.close_timer:stop()
+    self.page = "alarms"
+    self:render_tabs()
+    self:render_body()
+
+    anchor_geometry = anchor_geometry or self.alarm_anchor_geometry or self.anchor_geometry
+    if type(anchor_geometry) == "table"
+        and type(anchor_geometry.x) == "number"
+        and type(anchor_geometry.y) == "number"
+        and type(anchor_geometry.width) == "number"
+        and type(anchor_geometry.height) == "number" then
+        self.anchor_geometry = anchor_geometry
+        self.popup:move_next_to(anchor_geometry)
+    end
+
+    self.popup.visible = true
+    self:refresh_alarms()
+end
+
+function M:toggle_panel_alarm()
+    self:show_alarm_page(self.alarm_anchor_geometry or self.anchor_geometry)
+
+    local alarm = self:get_panel_alarm()
+    if not alarm then
+        return
+    end
+
+    self:run_helper(
+        { "enable", alarm.id, alarm.enabled and "0" or "1" },
+        function(success, result)
+            if not success then
+                naughty.notify({ title = "Clockenstein", text = tostring(result) })
+                return
+            end
+            self:refresh_alarms()
+        end
+    )
 end
 
 function M:refresh_alarms()
@@ -684,14 +878,7 @@ function M:refresh_alarms()
             end
         end
 
-        if self.next_alarm then
-            local label = escape_markup(self.next_alarm.time or "")
-            self.alarm_indicator:set_markup(
-                '<span foreground="' .. self.colors.accent .. '">  ◷ ' .. label .. ' </span>'
-            )
-        else
-            self.alarm_indicator:set_text("")
-        end
+        self:update_panel_indicator()
 
         if self.page == "alarms" and self.popup.visible then
             self:render_body()
@@ -1065,9 +1252,11 @@ function M:render_alarms()
         if selected_label == "" then
             selected_label = "Alarm"
         end
+        local selected_state = selected_panel_alarm.enabled and "Enabled" or "Disabled"
         self.body:add(make_text(
-            "Panel alarm: " .. selected_label .. " · click its button again to clear",
-            colors.accent, 9, true
+            "Panel alarm: " .. selected_label .. " · " .. selected_state,
+            selected_panel_alarm.enabled and colors.accent or colors.muted,
+            9, true
         ))
     elseif #alarms == 0 then
         self.body:add(make_text(
@@ -1080,6 +1269,35 @@ function M:render_alarms()
             colors.muted, 8, false
         ))
     end
+
+    self.body:add(make_text(
+        "Clock panel display · applies when a panel alarm is selected",
+        colors.fg, 9, true
+    ))
+    self.body:add(make_text(
+        "Choose whether the panel shows the alarm icon and its time.",
+        colors.muted, 8, false
+    ))
+
+    local panel_display_controls = wibox.layout.fixed.horizontal()
+    panel_display_controls.spacing = 4
+    panel_display_controls:add(make_button(
+        self.panel_display.show_icon and "Icon: Shown" or "Icon: Hidden",
+        function()
+            self:set_panel_display_option("show_icon", not self.panel_display.show_icon)
+        end,
+        colors,
+        self.panel_display.show_icon
+    ))
+    panel_display_controls:add(make_button(
+        self.panel_display.show_time and "Time: Shown" or "Time: Hidden",
+        function()
+            self:set_panel_display_option("show_time", not self.panel_display.show_time)
+        end,
+        colors,
+        self.panel_display.show_time
+    ))
+    self.body:add(panel_display_controls)
 
     if self.panel_alarm_error then
         self.body:add(make_text(
