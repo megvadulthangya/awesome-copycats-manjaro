@@ -70,7 +70,12 @@ local function make_button(label, callback, colors, active, width, horizontal_pa
 
     -- Keep horizontal padding INSIDE the rounded background. The outer
     -- margin below remains responsible only for spacing between buttons.
-    local padding = horizontal_padding or 0
+    -- Natural-width buttons get breathing room; fixed-width controls keep
+    -- their existing dimensions unless padding is explicitly requested.
+    local padding = horizontal_padding
+    if padding == nil then
+        padding = width and 0 or 6
+    end
     local padded_text = wibox.container.margin(text, padding, padding, 0, 0)
 
     local background = wibox.container.background(
