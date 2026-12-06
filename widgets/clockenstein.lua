@@ -797,7 +797,7 @@ function M:render_calendar()
             cell_content:add(dots)
 
             local background = wibox.container.background(
-                cell_content,
+                wibox.container.place(cell_content, "center", "center"),
                 is_selected and colors.accent or (is_today and colors.bg_alt or colors.bg),
                 gears.shape.rounded_rect
             )
