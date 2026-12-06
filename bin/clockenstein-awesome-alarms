@@ -1,0 +1,239 @@
+#!/usr/bin/python3
+"""Alarm-store adapter for the AwesomeWM Clockenstein widget.
+
+The Clockenstein daemon remains responsible for scheduling and ringing alarms.
+This helper only reads/writes the same AlarmStore used by clockenstein-clocks,
+then asks the daemon to reload its alarm records.
+"""
+
+import datetime
+import json
+import sys
+
+import gi
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+from clockenstein.alarms import AlarmStore, DEFAULT_SOUND
+from clockenstein import BUS_INTERFACE, BUS_NAME, BUS_PATH
+
+DAY_NAMES = {
+    "mon": 0,
+    "tue": 1,
+    "wed": 2,
+    "thu": 3,
+    "fri": 4,
+    "sat": 5,
+    "sun": 6,
+}
+
+
+def _get_next_alarm_time(alarm, now):
+    """Return the next trigger using Clockenstein's local-time semantics."""
+    if not alarm.get("enabled", True):
+        return None
+
+    alarm_time = datetime.time.fromisoformat(alarm["time"])
+
+    if alarm.get("date"):
+        trigger = datetime.datetime.combine(
+            datetime.date.fromisoformat(alarm["date"]), alarm_time
+        )
+        return trigger if trigger > now else None
+
+    if alarm.get("repeat"):
+        for offset in range(7):
+            date = now.date() + datetime.timedelta(days=offset)
+            if date.weekday() not in alarm["repeat"]:
+                continue
+            trigger = datetime.datetime.combine(date, alarm_time)
+            if trigger > now:
+                return trigger
+        return None
+
+    trigger = datetime.datetime.combine(now.date(), alarm_time)
+    return trigger if trigger > now else trigger + datetime.timedelta(days=1)
+
+
+def _next_alarm_info(alarms):
+    now = datetime.datetime.now()
+    candidates = []
+
+    for alarm in alarms:
+        trigger = _get_next_alarm_time(alarm, now)
+        if trigger is not None:
+            candidates.append((trigger, alarm))
+
+    if not candidates:
+        return None
+
+    trigger, alarm = min(candidates, key=lambda item: item[0])
+    naive_seconds = (trigger - now).total_seconds()
+    dst_transition = (
+        trigger.timestamp() - now.timestamp() != naive_seconds
+        or datetime.datetime.fromtimestamp(trigger.timestamp()) != trigger
+    )
+    if dst_transition:
+        # Match Clockenstein's own countdown around daylight-saving changes:
+        # move a nonexistent local time to the first valid minute and preserve
+        # the current fold when the clocks move backwards.
+        while datetime.datetime.fromtimestamp(trigger.timestamp()) != trigger:
+            trigger += datetime.timedelta(minutes=1)
+        if trigger.date() == now.date():
+            trigger = trigger.replace(fold=now.fold)
+
+    seconds = max(0, int(trigger.timestamp() - now.timestamp()))
+    return {
+        "timestamp": int(trigger.timestamp()),
+        "seconds_until": seconds,
+        "time": trigger.strftime("%H:%M"),
+        "label": alarm.get("label") or "Alarm",
+        "id": alarm["id"],
+    }
+
+
+def _parse_repeat(value):
+    if not value.strip():
+        return []
+
+    days = []
+    for token in value.split(","):
+        token = token.strip().lower()
+        if not token:
+            continue
+        if token not in DAY_NAMES:
+            raise ValueError(
+                f"Invalid weekday '{token}'. Use mon,tue,wed,thu,fri,sat,sun."
+            )
+        days.append(DAY_NAMES[token])
+
+    return sorted(set(days))
+
+
+def _parse_values(arguments):
+    if len(arguments) != 7:
+        raise ValueError("Expected: label time date repeat sound_enabled sound_path sound_interval")
+
+    label, time_value, date_value, repeat_value, sound_enabled, sound_path, interval = arguments
+    alarm_time = datetime.time.fromisoformat(time_value)
+    repeat = _parse_repeat(repeat_value)
+    date_value = None if date_value in ("", "-") else date_value
+
+    if date_value:
+        datetime.date.fromisoformat(date_value)
+    if sound_enabled not in ("0", "1"):
+        raise ValueError("sound_enabled must be 0 or 1")
+
+    interval_value = int(interval)
+    if not 1 <= interval_value <= 60:
+        raise ValueError("sound_interval must be between 1 and 60 seconds")
+
+    return {
+        "label": label.strip(),
+        "time": alarm_time.strftime("%H:%M"),
+        "date": date_value,
+        "repeat": repeat,
+        "sound_enabled": sound_enabled == "1",
+        "sound": sound_path or DEFAULT_SOUND,
+        "sound_interval": interval_value,
+    }
+
+
+def _notify_daemon():
+    """Tell the daemon to reload its in-memory alarm list."""
+    try:
+        connection = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        connection.call_sync(
+            BUS_NAME,
+            BUS_PATH,
+            BUS_INTERFACE,
+            "NotifyAlarmsChanged",
+            None,
+            None,
+            Gio.DBusCallFlags.NONE,
+            5000,
+            None,
+        )
+    except GLib.Error as error:
+        # The database write is already durable. The daemon will load the
+        # current records on its next start if D-Bus activation is unavailable.
+        print(f"Warning: could not notify Clockenstein daemon: {error.message}", file=sys.stderr)
+
+
+def main(argv=None):
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if not arguments:
+        raise ValueError("Missing action. Use list, create, update, enable or delete.")
+
+    action, *values = arguments
+    store = AlarmStore()
+
+    if action == "list":
+        if values:
+            raise ValueError("The list action takes no arguments.")
+        alarms = store.list()
+        # Avoid JSON null values in the Lua-facing API. Empty date strings and
+        # a boolean false for next_alarm are unambiguous in the lua-json module.
+        alarm_payload = [
+            {
+                "id": alarm["id"],
+                "time": alarm["time"],
+                "date": alarm.get("date") or "",
+                "repeat": alarm.get("repeat") or [],
+                "label": alarm.get("label") or "",
+                "enabled": bool(alarm.get("enabled", True)),
+                "sound_enabled": bool(alarm.get("sound_enabled", True)),
+                "sound": alarm.get("sound") or DEFAULT_SOUND,
+                "sound_interval": int(alarm.get("sound_interval", 3)),
+            }
+            for alarm in alarms
+        ]
+        payload = {
+            "alarms": alarm_payload,
+            "default_sound": DEFAULT_SOUND,
+            "next_alarm": _next_alarm_info(alarms) or False,
+        }
+        print(json.dumps(payload, ensure_ascii=False))
+        return 0
+
+    if action == "create":
+        alarm = store.create(_parse_values(values))
+        _notify_daemon()
+        print(json.dumps({"ok": True, "id": alarm["id"]}, ensure_ascii=False))
+        return 0
+
+    if action == "update":
+        if len(values) != 8:
+            raise ValueError("Expected: id label time date repeat sound_enabled sound_path sound_interval")
+        alarm_id, *alarm_values = values
+        alarm = store.update(alarm_id, _parse_values(alarm_values))
+        _notify_daemon()
+        print(json.dumps({"ok": True, "id": alarm["id"]}, ensure_ascii=False))
+        return 0
+
+    if action == "enable":
+        if len(values) != 2 or values[1] not in ("0", "1"):
+            raise ValueError("Expected: id 0|1")
+        store.set_enabled(values[0], values[1] == "1")
+        _notify_daemon()
+        print(json.dumps({"ok": True, "id": values[0]}, ensure_ascii=False))
+        return 0
+
+    if action == "delete":
+        if len(values) != 1:
+            raise ValueError("Expected: id")
+        store.delete(values[0])
+        _notify_daemon()
+        print(json.dumps({"ok": True, "id": values[0]}, ensure_ascii=False))
+        return 0
+
+    raise ValueError(f"Unknown action: {action}")
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as error:
+        print(f"clockenstein-awesome-alarms: {error}", file=sys.stderr)
+        sys.exit(1)

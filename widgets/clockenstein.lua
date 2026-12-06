@@ -1,0 +1,1114 @@
+-- widgets/clockenstein.lua
+-- Native AwesomeWM interface for Clockenstein calendars and alarms.
+-- Clockenstein remains responsible for synchronization, scheduling and ringing.
+
+local awful      = require("awful")
+local gears      = require("gears")
+local wibox      = require("wibox")
+local naughty    = require("naughty")
+local json       = require("json")
+local lgi        = require("lgi")
+local Gio        = lgi.Gio
+local GLib       = lgi.GLib
+
+local M = {}
+
+local BUS_NAME      = "org.x.clockenstein.Calendar.Service"
+local BUS_PATH      = "/org/x/clockenstein/Calendar/Service"
+local BUS_INTERFACE = "org.x.clockenstein.Calendar.Service"
+local ALARM_HELPER  = "/usr/local/bin/clockenstein-awesome-alarms"
+local EVENT_REPLY   = GLib.VariantType.new("(a(sssbxxx))")
+
+local WEEKDAY_KEYS = { "mon", "tue", "wed", "thu", "fri", "sat", "sun" }
+local WEEKDAY_NAMES = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }
+local WEEKDAY_INDEX = {
+    mon = 0, tue = 1, wed = 2, thu = 3, fri = 4, sat = 5, sun = 6,
+}
+
+local function escape_markup(value)
+    local text = tostring(value or "")
+    text = text:gsub("&", "&amp;")
+    text = text:gsub("<", "&lt;")
+    text = text:gsub(">", "&gt;")
+    text = text:gsub('"', "&quot;")
+    text = text:gsub("'", "&apos;")
+    return text
+end
+
+local function safe_color(value, fallback)
+    value = tostring(value or "")
+    if value:match("^#%x%x%x%x%x%x$") then
+        return value
+    end
+    return fallback
+end
+
+local function make_text(value, color, size, bold)
+    local widget = wibox.widget.textbox()
+    local text = escape_markup(value)
+    local color_markup = color and (' foreground="' .. safe_color(color, "#D8DEE9") .. '"') or ""
+    local size_markup = size and (' size="' .. tostring(size) .. '"') or ""
+    local weight_markup = bold and ' weight="bold"' or ""
+    widget:set_markup(
+        "<span" .. color_markup .. size_markup .. weight_markup .. ">" .. text .. "</span>"
+    )
+    return widget
+end
+
+local function make_button(label, callback, colors, active, width)
+    local text = make_text(label, active and colors.bg or colors.fg, 10, true)
+    text.align = "center"
+    text.valign = "center"
+
+    local background = wibox.container.background(
+        text,
+        active and colors.accent or colors.bg_alt,
+        gears.shape.rounded_rect
+    )
+    local button = wibox.container.margin(background, 6, 6, 3, 3)
+    if width then
+        button.forced_width = width
+    end
+    button:buttons(gears.table.join(awful.button({}, 1, callback)))
+    return button
+end
+
+local function local_midnight(date)
+    return os.time({
+        year = date.year,
+        month = date.month,
+        day = date.day,
+        hour = 0,
+        min = 0,
+        sec = 0,
+    })
+end
+
+local function date_key(timestamp)
+    return os.date("%Y-%m-%d", tonumber(timestamp) or 0)
+end
+
+local function date_from_key(key)
+    local year, month, day = tostring(key):match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
+    if not year then
+        return nil
+    end
+    return { year = tonumber(year), month = tonumber(month), day = tonumber(day) }
+end
+
+local function shift_date(date, days)
+    local shifted = os.date("*t", os.time({
+        year = date.year,
+        month = date.month,
+        day = date.day + days,
+        hour = 12,
+    }))
+    return { year = shifted.year, month = shifted.month, day = shifted.day }
+end
+
+local function month_grid_range(year, month)
+    local first_day = os.date("*t", os.time({ year = year, month = month, day = 1, hour = 12 }))
+    local monday_offset = (first_day.wday + 5) % 7
+    local start_date = { year = year, month = month, day = 1 - monday_offset }
+    local end_date = shift_date(start_date, 42)
+    return local_midnight(start_date), local_midnight(end_date)
+end
+
+local function event_date_range(event)
+    local start_timestamp = tonumber(event.start) or 0
+    local end_timestamp = tonumber(event.finish) or start_timestamp
+    local last_timestamp = end_timestamp
+
+    -- Clockenstein represents all-day event ends as the following midnight.
+    if event.all_day and end_timestamp > start_timestamp then
+        last_timestamp = end_timestamp - 1
+    end
+
+    return date_key(start_timestamp), date_key(last_timestamp)
+end
+
+local function format_alarm_schedule(alarm)
+    if alarm.date and alarm.date ~= "" then
+        return "One-time · " .. alarm.date
+    end
+
+    local selected = {}
+    for _, day in ipairs(alarm["repeat"] or {}) do
+        local index = tonumber(day)
+        if index and WEEKDAY_NAMES[index + 1] then
+            table.insert(selected, WEEKDAY_NAMES[index + 1])
+        end
+    end
+
+    if #selected == 7 then
+        return "Every day"
+    elseif #selected == 5
+        and table.concat(selected, ",") == "Mon,Tue,Wed,Thu,Fri" then
+        return "Weekdays"
+    elseif #selected > 0 then
+        return "Every " .. table.concat(selected, ", ")
+    end
+
+    return "Every day"
+end
+
+local function format_duration(seconds)
+    seconds = math.max(0, tonumber(seconds) or 0)
+    local hours = math.floor(seconds / 3600)
+    local minutes = math.floor((seconds % 3600) / 60)
+
+    if hours > 0 then
+        return string.format("%dh %02dm", hours, minutes)
+    end
+    return string.format("%dm", minutes)
+end
+
+local function format_repeat_days(alarm)
+    local selected = {}
+    for _, day in ipairs(alarm["repeat"] or {}) do
+        local index = tonumber(day)
+        if index and WEEKDAY_KEYS[index + 1] then
+            table.insert(selected, WEEKDAY_KEYS[index + 1])
+        end
+    end
+    return table.concat(selected, ",")
+end
+
+local function valid_time(value)
+    local hour, minute = tostring(value):match("^(%d%d):(%d%d)$")
+    hour, minute = tonumber(hour), tonumber(minute)
+    if not hour or not minute or hour > 23 or minute > 59 then
+        return nil, "Use a valid 24-hour time in HH:MM format."
+    end
+    return string.format("%02d:%02d", hour, minute)
+end
+
+local function valid_date(value)
+    value = tostring(value or ""):match("^%s*(.-)%s*$")
+    if value == "" then
+        return "-"
+    end
+
+    local date = date_from_key(value)
+    if not date then
+        return nil, "Use YYYY-MM-DD or leave the date empty."
+    end
+
+    local timestamp = os.time({
+        year = date.year, month = date.month, day = date.day, hour = 12,
+    })
+    if os.date("%Y-%m-%d", timestamp) ~= value then
+        return nil, "That calendar date does not exist."
+    end
+    return value
+end
+
+local function valid_repeat(value)
+    value = tostring(value or ""):lower():gsub("%s+", "")
+    if value == "" then
+        return ""
+    end
+
+    local seen = {}
+    local values = {}
+    for token in value:gmatch("[^,]+") do
+        if WEEKDAY_INDEX[token] == nil then
+            return nil, "Use comma-separated days: mon,tue,wed,thu,fri,sat,sun."
+        end
+        if not seen[token] then
+            seen[token] = true
+            table.insert(values, token)
+        end
+    end
+
+    table.sort(values, function(a, b)
+        return WEEKDAY_INDEX[a] < WEEKDAY_INDEX[b]
+    end)
+    return table.concat(values, ",")
+end
+
+local function valid_boolean(value)
+    value = tostring(value or ""):lower():match("^%s*(.-)%s*$")
+    if value == "y" or value == "yes" or value == "true" or value == "on" or value == "1" then
+        return "1"
+    elseif value == "n" or value == "no" or value == "false" or value == "off" or value == "0" then
+        return "0"
+    end
+    return nil, "Enter yes or no."
+end
+
+local function valid_interval(value)
+    local interval = tonumber(value)
+    if not interval or interval % 1 ~= 0 or interval < 1 or interval > 60 then
+        return nil, "Use a whole number between 1 and 60 seconds."
+    end
+    return tostring(interval)
+end
+
+local function get_event_variant_value(event_variant, index)
+    local child = event_variant:get_child_value(index)
+    return child.value
+end
+
+function M.new(clock, options)
+    options = options or {}
+
+    local self = {
+        clock = clock,
+        events = {},
+        alarms = {},
+        next_alarm = nil,
+        default_sound = "/usr/share/clockenstein/sounds/notification.oga",
+        event_error = nil,
+        alarm_error = nil,
+        page = "calendar",
+        selected_date = os.date("*t"),
+        month_year = os.date("%Y"),
+        month = tonumber(os.date("%m")),
+        prompt_serial = 0,
+        form_active = false,
+        event_request_serial = 0,
+        connection = nil,
+    }
+    setmetatable(self, { __index = M })
+
+    self.month_year = tonumber(self.month_year)
+    self.colors = {
+        fg = options.fg or "#D8DEE9",
+        bg = options.bg or "#2E3440",
+        bg_alt = options.bg_alt or "#3B4252",
+        accent = options.accent or "#88C0D0",
+        border = options.border or "#4C566A",
+        muted = options.muted or "#616E88",
+        green = options.green or "#A3BE8C",
+        red = options.red or "#BF616A",
+        font = options.font or "Terminus 10",
+    }
+
+    self.widget = wibox.layout.fixed.horizontal()
+    self.widget.spacing = 2
+    self.alarm_indicator = make_text("", self.colors.accent, 10, true)
+    self.alarm_indicator.valign = "center"
+    self.widget:add(clock)
+    self.widget:add(self.alarm_indicator)
+
+    self.title_label = make_text("Clockenstein", self.colors.fg, 12, true)
+    self.body = wibox.layout.fixed.vertical()
+    self.body.spacing = 5
+
+    local header = wibox.layout.fixed.horizontal()
+    header.spacing = 8
+    header:add(self.title_label)
+    local header_spacer = wibox.widget.textbox(" ")
+    header_spacer.forced_width = 1
+    header:add(header_spacer)
+    header:add(make_button("×", function() self.popup.visible = false end, self.colors, false, 30))
+
+    local tabs = wibox.layout.fixed.horizontal()
+    tabs.spacing = 4
+    tabs:add(make_button("Calendar", function() self:set_page("calendar") end, self.colors, true))
+    tabs:add(make_button("Alarms", function() self:set_page("alarms") end, self.colors, false))
+    self.tabs = tabs
+
+    self.form_label = make_text("", self.colors.accent, 10, true)
+    self.form_input = wibox.widget.textbox()
+    self.form_input:set_text("")
+    self.form_input:set_font(self.colors.font)
+    local form_row = wibox.layout.fixed.horizontal()
+    form_row.spacing = 8
+    form_row:add(self.form_label)
+    form_row:add(self.form_input)
+    self.form_hint = make_text("Enter to continue · Esc to cancel", self.colors.muted, 9, false)
+    local form_layout = wibox.layout.fixed.vertical()
+    form_layout.spacing = 3
+    form_layout:add(form_row)
+    form_layout:add(self.form_hint)
+    self.form_area = wibox.container.background(
+        wibox.container.margin(form_layout, 8, 8, 6, 6),
+        self.colors.bg_alt,
+        gears.shape.rounded_rect
+    )
+    self.form_area.visible = false
+
+    local content = wibox.layout.fixed.vertical()
+    content.spacing = 8
+    content:add(header)
+    content:add(tabs)
+    content:add(self.body)
+    content:add(self.form_area)
+
+    local framed_content = wibox.container.margin(content, 12, 12, 10, 10)
+    local background = wibox.container.background(
+        framed_content,
+        self.colors.bg,
+        gears.shape.rounded_rect
+    )
+
+    self.popup = awful.popup({
+        widget = background,
+        visible = false,
+        ontop = true,
+        border_width = 1,
+        border_color = self.colors.border,
+        bg = self.colors.bg,
+        fg = self.colors.fg,
+        shape = gears.shape.rounded_rect,
+        minimum_width = 340,
+        maximum_width = 390,
+        maximum_height = 640,
+        preferred_positions = { "bottom", "top" },
+        preferred_anchors = { "back", "front", "middle" },
+        offset = { x = 0, y = 4 },
+    })
+
+    self.close_timer = gears.timer({
+        timeout = 0.25,
+        single_shot = true,
+        callback = function()
+            if not self.form_active then
+                self.popup.visible = false
+            end
+        end,
+    })
+
+    self.widget:connect_signal("mouse::enter", function()
+        self:show()
+    end)
+    self.widget:connect_signal("mouse::leave", function()
+        self.close_timer:start()
+    end)
+    self.popup:connect_signal("mouse::enter", function()
+        self.close_timer:stop()
+    end)
+    self.popup:connect_signal("mouse::leave", function()
+        if not self.form_active then
+            self.close_timer:start()
+        end
+    end)
+    self.widget:connect_signal("button::press", function(_, _, _, button)
+        if button == 1 then
+            if self.popup.visible then
+                self.popup.visible = false
+            else
+                self:show()
+            end
+        end
+    end)
+
+    local connected, connection_or_error = pcall(function()
+        return Gio.bus_get_sync(Gio.BusType.SESSION, nil)
+    end)
+    if connected then
+        self.connection = connection_or_error
+        self:subscribe_dbus()
+    else
+        self.event_error = tostring(connection_or_error)
+    end
+
+    self:render_tabs()
+    self:render_body()
+    self:refresh_alarms()
+    self.alarm_timer = gears.timer({
+        timeout = 60,
+        autostart = true,
+        callback = function()
+            self:refresh_alarms()
+        end,
+    })
+
+    return self
+end
+
+function M:subscribe_dbus()
+    if not self.connection then
+        return
+    end
+
+    pcall(function()
+        self.calendar_signal = self.connection:signal_subscribe(
+            BUS_NAME,
+            BUS_INTERFACE,
+            "Changed",
+            BUS_PATH,
+            nil,
+            Gio.DBusSignalFlags.NONE,
+            function()
+                self:refresh_events()
+            end
+        )
+    end)
+
+    pcall(function()
+        self.alarm_signal = self.connection:signal_subscribe(
+            BUS_NAME,
+            BUS_INTERFACE,
+            "AlarmsChanged",
+            BUS_PATH,
+            nil,
+            Gio.DBusSignalFlags.NONE,
+            function()
+                self:refresh_alarms()
+            end
+        )
+    end)
+end
+
+function M:show()
+    self.close_timer:stop()
+    self.popup:move_next_to(self.widget)
+    self.popup.visible = true
+    self:refresh_alarms()
+    if self.page == "calendar" then
+        self:refresh_events()
+    else
+        self:render_body()
+    end
+end
+
+function M:render_tabs()
+    if not self.tabs then
+        return
+    end
+    self.tabs:reset()
+    self.tabs:add(make_button("Calendar", function() self:set_page("calendar") end,
+        self.colors, self.page == "calendar"))
+    self.tabs:add(make_button("Alarms", function() self:set_page("alarms") end,
+        self.colors, self.page == "alarms"))
+end
+
+function M:set_page(page)
+    self.page = page
+    self:render_tabs()
+    self:render_body()
+    if page == "calendar" then
+        self:refresh_events()
+    else
+        self:refresh_alarms()
+    end
+end
+
+function M:run_helper(arguments, callback)
+    local command = { ALARM_HELPER }
+    for _, argument in ipairs(arguments) do
+        table.insert(command, tostring(argument))
+    end
+
+    awful.spawn.easy_async(command, function(stdout, stderr, _reason, exit_code)
+        if exit_code ~= 0 then
+            local message = tostring(stderr or ""):gsub("%s+$", "")
+            if message == "" then
+                message = "The Clockenstein alarm helper returned an error."
+            end
+            if callback then
+                callback(false, message)
+            else
+                naughty.notify({ title = "Clockenstein", text = message })
+            end
+            return
+        end
+
+        local ok, result = pcall(json.decode, stdout or "")
+        if not ok then
+            if callback then
+                callback(false, "Could not decode alarm data: " .. tostring(result))
+            else
+                naughty.notify({ title = "Clockenstein", text = "Could not decode alarm data." })
+            end
+            return
+        end
+        if callback then
+            callback(true, result or {})
+        end
+    end)
+end
+
+function M:refresh_alarms()
+    self:run_helper({ "list" }, function(success, result)
+        if not success then
+            self.alarm_error = tostring(result)
+            return
+        end
+
+        self.alarm_error = nil
+        self.alarms = result.alarms or {}
+        self.next_alarm = result.next_alarm
+        self.default_sound = result.default_sound or self.default_sound
+
+        if self.next_alarm then
+            local label = escape_markup(self.next_alarm.time or "")
+            self.alarm_indicator:set_markup(
+                '<span foreground="' .. self.colors.accent .. '">  ◷ ' .. label .. ' </span>'
+            )
+        else
+            self.alarm_indicator:set_text("")
+        end
+
+        if self.page == "alarms" and self.popup.visible then
+            self:render_body()
+        end
+    end)
+end
+
+function M:refresh_events()
+    if not self.connection then
+        self.event_error = self.event_error or "D-Bus session connection is unavailable."
+        if self.popup.visible and self.page == "calendar" then
+            self:render_body()
+        end
+        return
+    end
+
+    local start_timestamp, end_timestamp = month_grid_range(self.month_year, self.month)
+    self.event_request_serial = self.event_request_serial + 1
+    local request_serial = self.event_request_serial
+    self.event_error = nil
+
+    local ok, error_message = pcall(function()
+        self.connection:call(
+            BUS_NAME,
+            BUS_PATH,
+            BUS_INTERFACE,
+            "GetEvents",
+            GLib.Variant("(xx)", { start_timestamp, end_timestamp - 1 }),
+            EVENT_REPLY,
+            Gio.DBusCallFlags.NONE,
+            5000,
+            nil,
+            function(connection, result)
+                if request_serial ~= self.event_request_serial then
+                    return
+                end
+
+                local call_ok, reply_or_error = pcall(function()
+                    return connection:call_finish(result)
+                end)
+                if not call_ok or not reply_or_error then
+                    self.events = {}
+                    self.event_error = tostring(reply_or_error)
+                else
+                    local array = reply_or_error:get_child_value(0)
+                    local events = {}
+                    for index = 0, array:n_children() - 1 do
+                        local event_variant = array:get_child_value(index)
+                        table.insert(events, {
+                            uid = get_event_variant_value(event_variant, 0),
+                            color = get_event_variant_value(event_variant, 1),
+                            summary = get_event_variant_value(event_variant, 2),
+                            all_day = get_event_variant_value(event_variant, 3),
+                            start = tonumber(get_event_variant_value(event_variant, 4)),
+                            finish = tonumber(get_event_variant_value(event_variant, 5)),
+                            modified = tonumber(get_event_variant_value(event_variant, 6)),
+                        })
+                    end
+                    self.events = events
+                    self.event_error = nil
+                end
+
+                if self.popup.visible and self.page == "calendar" then
+                    self:render_body()
+                end
+            end
+        )
+    end)
+
+    if not ok then
+        self.events = {}
+        self.event_error = tostring(error_message)
+        if self.popup.visible and self.page == "calendar" then
+            self:render_body()
+        end
+    end
+end
+
+function M:render_body()
+    self.body:reset()
+    if self.page == "alarms" then
+        self:render_alarms()
+    else
+        self:render_calendar()
+    end
+end
+
+function M:render_calendar()
+    local colors = self.colors
+    local month_timestamp = os.time({
+        year = self.month_year,
+        month = self.month,
+        day = 1,
+        hour = 12,
+    })
+    local month_label = os.date("%B %Y", month_timestamp)
+
+    local nav = wibox.layout.fixed.horizontal()
+    nav.spacing = 8
+    nav:add(make_button("‹", function()
+        self:change_month(-1)
+    end, colors, false, 30))
+    local month_text = make_text(month_label, colors.fg, 11, true)
+    month_text.align = "center"
+    nav:add(wibox.container.place(month_text, "center", "center"))
+    nav:add(make_button("›", function()
+        self:change_month(1)
+    end, colors, false, 30))
+    self.body:add(nav)
+
+    local weekday_row = wibox.layout.fixed.horizontal()
+    weekday_row.spacing = 0
+    local start_timestamp = month_grid_range(self.month_year, self.month)
+    local grid_start_parts = os.date("*t", start_timestamp + 12 * 3600)
+    for index = 0, 6 do
+        local timestamp = os.time({
+            year = grid_start_parts.year,
+            month = grid_start_parts.month,
+            day = grid_start_parts.day + index,
+            hour = 12,
+        })
+        local weekday = os.date("%a", timestamp)
+        local weekday_text = make_text(weekday, colors.muted, 8, true)
+        weekday_text.align = "center"
+        local cell = wibox.container.margin(weekday_text, 1, 1, 3, 3)
+        cell.forced_width = 44
+        weekday_row:add(cell)
+    end
+    self.body:add(weekday_row)
+
+    local event_colors = {}
+    for _, event in ipairs(self.events) do
+        local first_key, last_key = event_date_range(event)
+        local color = safe_color(event.color, colors.accent)
+        local current = date_from_key(first_key)
+        local finish = date_from_key(last_key)
+        if current and finish then
+            local current_ts = os.time({
+                year = current.year, month = current.month, day = current.day, hour = 12,
+            })
+            local finish_ts = os.time({
+                year = finish.year, month = finish.month, day = finish.day, hour = 12,
+            })
+            local guard = 0
+            while current_ts <= finish_ts and guard < 370 do
+                local key = date_key(current_ts)
+                event_colors[key] = event_colors[key] or {}
+                local seen = false
+                for _, existing in ipairs(event_colors[key]) do
+                    if existing == color then
+                        seen = true
+                        break
+                    end
+                end
+                if not seen and #event_colors[key] < 4 then
+                    table.insert(event_colors[key], color)
+                end
+                current_ts = os.time({
+                    year = os.date("*t", current_ts).year,
+                    month = os.date("*t", current_ts).month,
+                    day = os.date("*t", current_ts).day + 1,
+                    hour = 12,
+                })
+                guard = guard + 1
+            end
+        end
+    end
+
+    local grid_start = os.date("*t", start_timestamp + 12 * 3600)
+    local selected_key = date_key(local_midnight(self.selected_date))
+    local today_key = os.date("%Y-%m-%d")
+
+    for week = 0, 5 do
+        local row = wibox.layout.fixed.horizontal()
+        row.spacing = 0
+
+        for day = 0, 6 do
+            local offset = week * 7 + day
+            local timestamp = os.time({
+                year = grid_start.year,
+                month = grid_start.month,
+                day = grid_start.day + offset,
+                hour = 12,
+            })
+            local key = date_key(timestamp)
+            local date_parts = os.date("*t", timestamp)
+            local cell_timestamp = timestamp
+            local cell_month = date_parts.month
+            local cell_year = date_parts.year
+            local is_current_month = date_parts.month == self.month
+            local is_selected = key == selected_key
+            local is_today = key == today_key
+
+            local day_number = make_text(
+                tostring(date_parts.day),
+                is_selected and colors.bg or (is_current_month and colors.fg or colors.muted),
+                9,
+                is_selected or is_today
+            )
+            day_number.align = "center"
+
+            local dots_markup = ""
+            for _, color in ipairs(event_colors[key] or {}) do
+                dots_markup = dots_markup
+                    .. '<span foreground="' .. color .. '">●</span>'
+            end
+            local dots = wibox.widget.textbox()
+            dots:set_markup(dots_markup)
+            dots.align = "center"
+            dots.forced_height = 6
+
+            local cell_content = wibox.layout.fixed.vertical()
+            cell_content.spacing = 0
+            cell_content:add(day_number)
+            cell_content:add(dots)
+
+            local background = wibox.container.background(
+                cell_content,
+                is_selected and colors.accent or (is_today and colors.bg_alt or colors.bg),
+                gears.shape.rounded_rect
+            )
+            local cell = wibox.container.margin(background, 2, 2, 2, 2)
+            cell.forced_width = 44
+            cell.forced_height = 36
+            cell:buttons(gears.table.join(awful.button({}, 1, function()
+                self.selected_date = os.date("*t", cell_timestamp)
+                if cell_month ~= self.month or cell_year ~= self.month_year then
+                    self.month = cell_month
+                    self.month_year = cell_year
+                    self:refresh_events()
+                end
+                self:render_body()
+            end)))
+            row:add(cell)
+        end
+
+        self.body:add(row)
+    end
+
+    local selected_date_label = os.date(
+        "%A, %d %B %Y",
+        local_midnight(self.selected_date) + 12 * 3600
+    )
+    self.body:add(make_text(selected_date_label, colors.accent, 10, true))
+
+    if self.event_error then
+        self.body:add(make_text("Calendar service unavailable: " .. self.event_error, colors.red, 9, false))
+    else
+        local matching = {}
+        for _, event in ipairs(self.events) do
+            local first_key, last_key = event_date_range(event)
+            if selected_key >= first_key and selected_key <= last_key then
+                table.insert(matching, event)
+            end
+        end
+        table.sort(matching, function(a, b)
+            return (a.start or 0) < (b.start or 0)
+        end)
+
+        if #matching == 0 then
+            self.body:add(make_text("No events for this day", colors.muted, 9, false))
+        else
+            for index, event in ipairs(matching) do
+                if index > 6 then
+                    self.body:add(make_text("And " .. tostring(#matching - 6) .. " more event(s)…", colors.muted, 9, false))
+                    break
+                end
+
+                local row = wibox.layout.fixed.horizontal()
+                row.spacing = 6
+                local color = safe_color(event.color, colors.accent)
+                row:add(make_text("●", color, 10, true))
+
+                local text_column = wibox.layout.fixed.vertical()
+                text_column.spacing = 1
+                text_column:add(make_text(event.summary ~= "" and event.summary or "(Untitled)", colors.fg, 9, true))
+                local time_text
+                if event.all_day then
+                    time_text = "All day"
+                else
+                    time_text = os.date("%H:%M", event.start)
+                        .. "–" .. os.date("%H:%M", event.finish)
+                end
+                text_column:add(make_text(time_text, colors.muted, 8, false))
+                row:add(text_column)
+                self.body:add(wibox.container.margin(row, 2, 2, 2, 1))
+            end
+        end
+    end
+
+    self.body:add(make_button("Open Clockenstein Calendar", function()
+        awful.spawn({ "clockenstein-calendar", "--date=" .. selected_key })
+    end, colors, false))
+end
+
+function M:change_month(offset)
+    local target_month = self.month + offset
+    local target_year = self.month_year
+    if target_month < 1 then
+        target_month = 12
+        target_year = target_year - 1
+    elseif target_month > 12 then
+        target_month = 1
+        target_year = target_year + 1
+    end
+
+    local last_day = os.date("*t", os.time({
+        year = target_year, month = target_month + 1, day = 0, hour = 12,
+    })).day
+    local selected_day = math.min(self.selected_date.day, last_day)
+
+    self.month = target_month
+    self.month_year = target_year
+    self.selected_date = os.date("*t", os.time({
+        year = target_year,
+        month = target_month,
+        day = selected_day,
+        hour = 12,
+    }))
+    self:render_body()
+    self:refresh_events()
+end
+
+function M:render_alarms()
+    local colors = self.colors
+
+    local top = wibox.layout.fixed.horizontal()
+    top.spacing = 8
+    top:add(make_text("Configured alarms", colors.fg, 11, true))
+    top:add(make_button("+ Add", function()
+        self:start_alarm_form(nil)
+    end, colors, true))
+    self.body:add(top)
+
+    if self.alarm_error then
+        self.body:add(make_text("Could not load alarms: " .. self.alarm_error, colors.red, 9, false))
+    elseif #self.alarms == 0 then
+        self.body:add(make_text("No alarms are configured", colors.muted, 9, false))
+    end
+
+    if self.next_alarm then
+        local next_text = string.format(
+            "Next: %s · %s · in %s",
+            tostring(self.next_alarm.time or ""),
+            tostring(self.next_alarm.label or "Alarm"),
+            format_duration(self.next_alarm.seconds_until)
+        )
+        self.body:add(make_text(next_text, colors.accent, 9, true))
+    else
+        self.body:add(make_text("No upcoming enabled alarm", colors.muted, 9, false))
+    end
+
+    local alarms = {}
+    for _, alarm in ipairs(self.alarms) do
+        table.insert(alarms, alarm)
+    end
+    table.sort(alarms, function(a, b)
+        return tostring(a.time or "") < tostring(b.time or "")
+    end)
+
+    for _, alarm in ipairs(alarms) do
+        local entry = wibox.layout.fixed.vertical()
+        entry.spacing = 3
+
+        local details = wibox.layout.fixed.horizontal()
+        details.spacing = 8
+        details:add(make_text(alarm.time or "--:--", colors.accent, 13, true))
+
+        local label_column = wibox.layout.fixed.vertical()
+        label_column.spacing = 1
+        label_column:add(make_text(alarm.label ~= "" and alarm.label or "Alarm", colors.fg, 9, true))
+        label_column:add(make_text(format_alarm_schedule(alarm), colors.muted, 8, false))
+        details:add(label_column)
+        entry:add(details)
+
+        local actions = wibox.layout.fixed.horizontal()
+        actions.spacing = 3
+        actions:add(make_button(alarm.enabled and "Disable" or "Enable", function()
+            self:run_helper({ "enable", alarm.id, alarm.enabled and "0" or "1" }, function(success, result)
+                if not success then
+                    naughty.notify({ title = "Clockenstein", text = tostring(result) })
+                    return
+                end
+                self:refresh_alarms()
+            end)
+        end, colors, alarm.enabled))
+        actions:add(make_button("Edit", function()
+            self:start_alarm_form(alarm)
+        end, colors, false))
+        actions:add(make_button("Delete", function()
+            self:confirm_delete_alarm(alarm)
+        end, colors, false))
+        entry:add(actions)
+
+        local row_background = wibox.container.background(
+            wibox.container.margin(entry, 8, 8, 6, 6),
+            colors.bg_alt,
+            gears.shape.rounded_rect
+        )
+        self.body:add(row_background)
+    end
+
+    self.body:add(make_text(
+        "One-time: set a date · Repeat: leave date empty and choose weekdays · Empty weekdays = every day",
+        colors.muted, 8, false
+    ))
+end
+
+function M:run_form_prompt(label, initial, hint, callback)
+    self.form_active = true
+    self.close_timer:stop()
+    self.form_area.visible = true
+    self.form_label:set_text(label)
+    self.form_hint:set_text(hint or "Enter to continue · Esc to cancel")
+    self.form_input:set_text(initial or "")
+
+    self.prompt_serial = self.prompt_serial + 1
+    local serial = self.prompt_serial
+
+    awful.prompt.run({
+        prompt = "",
+        textbox = self.form_input,
+        text = initial or "",
+        selectall = true,
+        exe_callback = function(value)
+            self.prompt_serial = self.prompt_serial + 1
+            callback(tostring(value or ""))
+        end,
+        done_callback = function()
+            if self.prompt_serial == serial then
+                self:close_form()
+            end
+        end,
+    })
+end
+
+function M:close_form()
+    self.prompt_serial = self.prompt_serial + 1
+    self.form_active = false
+    self.form_area.visible = false
+    self:render_body()
+end
+
+function M:start_alarm_form(alarm)
+    -- New alarms default to a safe one-time occurrence just ahead of now,
+    -- matching the default behavior of Clockenstein Clocks.
+    local default_timestamp = os.time() + 60
+    local values = {
+        label = alarm and (alarm.label or "") or "",
+        time = alarm and (alarm.time or "07:00") or os.date("%H:%M", default_timestamp),
+        date = alarm and (alarm.date or "") or os.date("%Y-%m-%d", default_timestamp),
+        repeat_days = alarm and format_repeat_days(alarm) or "",
+        sound_enabled = alarm and (alarm.sound_enabled and "yes" or "no") or "yes",
+        sound = alarm and (alarm.sound or self.default_sound) or self.default_sound,
+        sound_interval = alarm and tostring(alarm.sound_interval or 3) or "3",
+    }
+
+    local fields = {
+        { key = "label", title = "Alarm name", hint = "Enter a label for this alarm." },
+        { key = "time", title = "Time (HH:MM)", hint = "Use 24-hour time, for example 07:30." },
+        { key = "date", title = "Date (YYYY-MM-DD)", hint = "One-time: keep a date · Repeat: clear this field first." },
+        { key = "repeat_days", title = "Repeat days", hint = "Use mon,tue,wed,thu,fri,sat,sun; empty date + empty days repeats daily." },
+        { key = "sound_enabled", title = "Sound enabled?", hint = "Enter yes or no." },
+        { key = "sound", title = "Sound file path", hint = "Enter a full path, or leave empty for the default." },
+        { key = "sound_interval", title = "Sound interval (seconds)", hint = "Use a whole number from 1 to 60." },
+    }
+
+    local function ask(index)
+        local field = fields[index]
+        if not field then
+            self:save_alarm(alarm, values)
+            return
+        end
+
+        self:run_form_prompt(field.title, values[field.key], field.hint, function(input)
+            local parsed, validation_error = input
+            if field.key == "time" then
+                parsed, validation_error = valid_time(input)
+            elseif field.key == "date" then
+                parsed, validation_error = valid_date(input)
+            elseif field.key == "repeat_days" then
+                parsed, validation_error = valid_repeat(input)
+            elseif field.key == "sound_enabled" then
+                parsed, validation_error = valid_boolean(input)
+            elseif field.key == "sound_interval" then
+                parsed, validation_error = valid_interval(input)
+            elseif field.key == "sound" then
+                parsed = input:gsub("^%s+", ""):gsub("%s+$", "")
+                if parsed == "" then
+                    parsed = self.default_sound
+                end
+            else
+                parsed = input:gsub("^%s+", ""):gsub("%s+$", "")
+            end
+
+            if parsed == nil then
+                naughty.notify({ title = "Clockenstein", text = validation_error or "Invalid value." })
+                gears.timer.delayed_call(function() ask(index) end)
+                return
+            end
+
+            values[field.key] = parsed
+            gears.timer.delayed_call(function() ask(index + 1) end)
+        end)
+    end
+
+    ask(1)
+end
+
+function M:save_alarm(alarm, values)
+    local date_value = values.date
+
+    local payload = {
+        values.label,
+        values.time,
+        date_value,
+        values.repeat_days,
+        values.sound_enabled == "1" and "1" or "0",
+        values.sound,
+        values.sound_interval,
+    }
+
+    local command
+    if alarm then
+        command = { "update", alarm.id }
+    else
+        command = { "create" }
+    end
+    for _, value in ipairs(payload) do
+        table.insert(command, tostring(value))
+    end
+
+    self:close_form()
+    self:run_helper(command, function(success, result)
+        if not success then
+            naughty.notify({ title = "Clockenstein", text = tostring(result) })
+            return
+        end
+        self:refresh_alarms()
+        if self.page == "alarms" then
+            self:render_body()
+        end
+    end)
+end
+
+function M:confirm_delete_alarm(alarm)
+    self:run_form_prompt(
+        "Type DELETE to confirm",
+        "",
+        "This permanently removes the selected alarm · Esc cancels",
+        function(value)
+            if value ~= "DELETE" then
+                self:close_form()
+                return
+            end
+
+            self:close_form()
+            self:run_helper({ "delete", alarm.id }, function(success, result)
+                if not success then
+                    naughty.notify({ title = "Clockenstein", text = tostring(result) })
+                    return
+                end
+                self:refresh_alarms()
+                self:render_body()
+            end)
+        end
+    )
+end
+
+return M

@@ -1,9 +1,7 @@
 --[[
-
      Nord Dark Awesome WM theme
      last modified by: github.com/megvadulthangya
      Alapul véve a powerarrow-dark témán
-
 --]]
 
 local gears = require("gears")
@@ -41,8 +39,8 @@ theme.taglist_squares_sel                       = theme.dir .. "/icons/square_se
 theme.taglist_squares_unsel                     = theme.dir .. "/icons/square_unsel.png"
 theme.layout_tile                               = theme.dir .. "/icons/tile.png"
 theme.layout_tileleft                           = theme.dir .. "/icons/tileleft.png"
-theme.layout_tilebottom                         = theme.dir .. "/icons/tilebottom.png"
-theme.layout_tiletop                            = theme.dir .. "/icons/tiletop.png"
+theme.layout_tilebottom                          = theme.dir .. "/icons/tilebottom.png"
+theme.layout_tiletop                             = theme.dir .. "/icons/tiletop.png"
 theme.layout_fairv                              = theme.dir .. "/icons/fairv.png"
 theme.layout_fairh                              = theme.dir .. "/icons/fairh.png"
 theme.layout_spiral                             = theme.dir .. "/icons/spiral.png"
@@ -64,8 +62,8 @@ theme.widget_music                              = theme.dir .. "/icons/note.png"
 theme.widget_music_on                           = theme.dir .. "/icons/note_on.png"
 theme.widget_vol                                = theme.dir .. "/icons/vol.png"
 theme.widget_vol_low                            = theme.dir .. "/icons/vol_low.png"
-theme.widget_vol_no                             = theme.dir .. "/icons/vol_no.png"
-theme.widget_vol_mute                           = theme.dir .. "/icons/vol_mute.png"
+theme.widget_vol_no                              = theme.dir .. "/icons/vol_no.png"
+theme.widget_vol_mute                            = theme.dir .. "/icons/vol_mute.png"
 theme.widget_mail                               = theme.dir .. "/icons/mail.png"
 theme.widget_mail_on                            = theme.dir .. "/icons/mail_on.png"
 theme.tasklist_plain_task_name                  = true
@@ -80,13 +78,13 @@ theme.titlebar_ontop_button_focus_inactive      = theme.dir .. "/icons/titlebar/
 theme.titlebar_ontop_button_normal_inactive     = theme.dir .. "/icons/titlebar/ontop_normal_inactive.png"
 theme.titlebar_sticky_button_focus_active       = theme.dir .. "/icons/titlebar/sticky_focus_active.png"
 theme.titlebar_sticky_button_normal_active      = theme.dir .. "/icons/titlebar/sticky_normal_active.png"
-theme.titlebar_sticky_button_focus_inactive     = theme.dir .. "/icons/titlebar/sticky_focus_inactive.png"
-theme.titlebar_sticky_button_normal_inactive    = theme.dir .. "/icons/titlebar/sticky_normal_inactive.png"
-theme.titlebar_floating_button_focus_active     = theme.dir .. "/icons/titlebar/floating_focus_active.png"
+theme.titlebar_sticky_button_focus_inactive    = theme.dir .. "/icons/titlebar/sticky_focus_inactive.png"
+theme.titlebar_sticky_button_normal_inactive   = theme.dir .. "/icons/titlebar/sticky_normal_inactive.png"
+theme.titlebar_floating_button_focus_active      = theme.dir .. "/icons/titlebar/floating_focus_active.png"
 theme.titlebar_floating_button_normal_active    = theme.dir .. "/icons/titlebar/floating_normal_active.png"
 theme.titlebar_floating_button_focus_inactive   = theme.dir .. "/icons/titlebar/floating_focus_inactive.png"
 theme.titlebar_floating_button_normal_inactive  = theme.dir .. "/icons/titlebar/floating_normal_inactive.png"
-theme.titlebar_maximized_button_focus_active    = theme.dir .. "/icons/titlebar/maximized_focus_active.png"
+theme.titlebar_maximized_button_focus_active     = theme.dir .. "/icons/titlebar/maximized_focus_active.png"
 theme.titlebar_maximized_button_normal_active   = theme.dir .. "/icons/titlebar/maximized_normal_active.png"
 theme.titlebar_maximized_button_focus_inactive  = theme.dir .. "/icons/titlebar/maximized_focus_inactive.png"
 theme.titlebar_maximized_button_normal_inactive = theme.dir .. "/icons/titlebar/maximized_normal_inactive.png"
@@ -105,14 +103,19 @@ local clock = awful.widget.watch(
     end
 )
 
--- Calendar
-theme.cal = lain.widget.cal({
-    attach_to = { clock },
-    notification_preset = {
-        font = "Terminus 10",
-        fg   = theme.fg_normal,
-        bg   = theme.bg_normal
-    }
+-- Clockenstein calendar and alarms
+-- The widget uses Clockenstein's D-Bus service and shared AlarmStore.
+-- Popup rendering and alarm controls are implemented natively with AwesomeWM.
+local clockenstein = require("widgets.clockenstein").new(clock, {
+    font = "Terminus 10",
+    fg = theme.fg_normal,
+    bg = theme.bg_normal,
+    bg_alt = theme.bg_focus,
+    accent = theme.fg_focus,
+    border = theme.border_normal,
+    muted = "#616E88",
+    green = "#A3BE8C",
+    red = theme.fg_urgent,
 })
 
 -- MPD
@@ -233,7 +236,7 @@ local net = lain.widget.net({
         local function format_speed_bits(speed_kb_per_sec)
             -- 1. Átváltás Kilobyte-ról Kilobit-re (* 8)
             local speed_kbit = (tonumber(speed_kb_per_sec) or 0) * 8
-            
+
             if speed_kbit >= 1000000 then -- Ha nagyobb mint 1 Gigabit (1000*1000)
                 -- Osztjuk 1 millióval, hogy Gbps legyen
                 return string.format("%.1f Gbps", speed_kbit / 1000000)
@@ -285,7 +288,7 @@ function theme.at_screen_connect(s)
                            awful.button({}, 3, function () awful.layout.inc(-1) end),
                            awful.button({}, 4, function () awful.layout.inc( 1) end),
                            awful.button({}, 5, function () awful.layout.inc(-1) end)))
-    -- Create a taglist widget
+    -- Create the taglist widget
     s.mytaglist = awful.widget.taglist(s, awful.widget.taglist.filter.all, _G.taglist_buttons)
 
     -- Create a tasklist widget
@@ -333,14 +336,14 @@ function theme.at_screen_connect(s)
             wibox.container.background(neticon, theme.bg_focus),
             wibox.container.background(net.widget, theme.bg_focus),
             -- Itt váltunk sötét (átlátszó/alap) háttérre
-            arrl_dl, 
-            
+            arrl_dl,
+
             -- IDŐJÁRÁS WIDGET
             theme.weather_widget,
             spr,
-            
-            -- ÓRA
-            clock,
+
+            -- ÓRA + CLOCKENSTEIN NAPTÁR / RIASZTÁSOK
+            clockenstein.widget,
             spr,
             arrl_ld,
             wibox.container.background(s.mylayoutbox, theme.bg_focus),
