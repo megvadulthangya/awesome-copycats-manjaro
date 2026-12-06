@@ -455,9 +455,10 @@ end
 
 function M:show()
     self.close_timer:stop()
-    self.popup:move_next_to(self.widget)
+    self.popup:move_next_to()
     self.popup.visible = true
     self:refresh_alarms()
+
     if self.page == "calendar" then
         self:refresh_events()
     else
