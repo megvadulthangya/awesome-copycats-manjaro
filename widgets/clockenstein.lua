@@ -47,11 +47,19 @@ local function make_text(value, color, size, bold)
     local widget = wibox.widget.textbox()
     local text = escape_markup(value)
     local color_markup = color and (' foreground="' .. safe_color(color, "#D8DEE9") .. '"') or ""
-    local size_markup = size and (' size="' .. tostring(size) .. '"') or ""
+
+    -- Pango expects integer font sizes in 1/1024 points.
+    local numeric_size = tonumber(size)
+    local size_markup = numeric_size
+        and (' size="' .. tostring(math.floor(numeric_size * 1024 + 0.5)) .. '"')
+        or ""
+
     local weight_markup = bold and ' weight="bold"' or ""
+
     widget:set_markup(
         "<span" .. color_markup .. size_markup .. weight_markup .. ">" .. text .. "</span>"
     )
+
     return widget
 end
 
