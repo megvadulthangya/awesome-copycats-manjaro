@@ -799,9 +799,15 @@ function M:apply_display_metrics(target_screen)
     local maximum_height = math.max(
         1, math.min(scale_px(640, self.colors), math.floor(workarea.height * 0.92))
     )
+    self.popup_size_limits = {
+        minimum_width = math.min(scale_px(340, self.colors), maximum_width),
+        maximum_width = maximum_width,
+        maximum_height = maximum_height,
+    }
     self.popup.maximum_width = maximum_width
-    self.popup.minimum_width = math.min(scale_px(340, self.colors), maximum_width)
+    self.popup.minimum_width = self.popup_size_limits.minimum_width
     self.popup.maximum_height = maximum_height
+    self.popup.minimum_height = 1
     self.popup.offset = { x = 0, y = scale_px(4, self.colors) }
 
     self.widget.spacing = scale_px(4, self.colors)
@@ -844,12 +850,34 @@ function M:apply_display_metrics(target_screen)
 end
 
 function M:prepare_popup_size()
-    -- awful.popup:move_next_to() makes the popup visible before applying its
-    -- newly measured size. Pre-fit the current widget tree to avoid exposing
-    -- the previous geometry for a frame on slower systems.
-    if type(self.popup._apply_size_now) == "function" then
-        self.popup:_apply_size_now(false)
+    -- awful.popup applies widget layout measurements through delayed calls.
+    -- A measurement queued while the previous page was being laid out can
+    -- otherwise overwrite the new page's size after it becomes visible.
+    -- Restore the screen limits, fit the completed widget tree, then clamp
+    -- subsequent layout callbacks to that final size.
+    local limits = self.popup_size_limits
+    if type(self.popup._apply_size_now) ~= "function" or not limits then
+        return
     end
+
+    self.popup.maximum_width = limits.maximum_width
+    self.popup.minimum_width = limits.minimum_width
+    self.popup.maximum_height = limits.maximum_height
+    self.popup.minimum_height = 1
+
+    self.popup:_apply_size_now(false)
+
+    local width = tonumber(self.popup.width)
+    local height = tonumber(self.popup.height)
+    if not width or not height or width < 1 or height < 1 then
+        return
+    end
+
+    -- Keep both dimensions fixed until the next complete content/layout pass.
+    self.popup.minimum_width = width
+    self.popup.maximum_width = width
+    self.popup.minimum_height = height
+    self.popup.maximum_height = height
 end
 
 function M:show(anchor_geometry)
@@ -869,7 +897,6 @@ function M:show(anchor_geometry)
 
     self.anchor_geometry = anchor_geometry
     self:ensure_body()
-    self:prepare_popup_size()
     self.popup:move_next_to(anchor_geometry)
     self.popup.visible = true
 
@@ -1035,11 +1062,10 @@ end
 
 function M:show_calendar_page(anchor_geometry)
     self.close_timer:stop()
-    self:apply_display_metrics()
     self.page = "calendar"
+    self:apply_display_metrics()
     self:render_tabs()
     self:ensure_body()
-    self:prepare_popup_size()
 
     anchor_geometry = anchor_geometry or self.clock_anchor_geometry or self.anchor_geometry
     if type(anchor_geometry) == "table"
@@ -1060,11 +1086,10 @@ end
 
 function M:show_alarm_page(anchor_geometry)
     self.close_timer:stop()
-    self:apply_display_metrics()
     self.page = "alarms"
+    self:apply_display_metrics()
     self:render_tabs()
     self:ensure_body()
-    self:prepare_popup_size()
 
     anchor_geometry = anchor_geometry or self.alarm_anchor_geometry or self.anchor_geometry
     if type(anchor_geometry) == "table"
@@ -1280,6 +1305,7 @@ function M:render_body()
     self:apply_text_scaling()
     self.body_dirty = false
     self.rendered_body_page = self.page
+    self:prepare_popup_size()
 end
 
 function M:apply_text_scaling()
