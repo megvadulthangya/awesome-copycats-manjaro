@@ -19,6 +19,27 @@ local function clamp(value, minimum, maximum)
     return math.max(minimum, math.min(maximum, value))
 end
 
+local function values_equal(left, right)
+    if left == right then
+        return true
+    end
+    if type(left) ~= "table" or type(right) ~= "table" then
+        return false
+    end
+
+    for key, value in pairs(left) do
+        if not values_equal(value, right[key]) then
+            return false
+        end
+    end
+    for key in pairs(right) do
+        if left[key] == nil then
+            return false
+        end
+    end
+    return true
+end
+
 local function scale_px(value, colors)
     local scale = colors and tonumber(colors._layout_scale) or 1
     return math.floor((tonumber(value) or 0) * scale + 0.5)
@@ -447,7 +468,14 @@ function M.new(clock, options)
     local self = {
         clock = clock,
         events = {},
+        events_loaded = false,
+        events_pending = false,
         alarms = {},
+        alarms_loaded = false,
+        alarms_pending = false,
+        body_dirty = true,
+        rendered_body_page = nil,
+        rendered_tabs_page = nil,
         next_alarm = nil,
         default_sound = "/usr/share/clockenstein/sounds/notification.oga",
         event_error = nil,
@@ -664,8 +692,6 @@ function M.new(clock, options)
         self.event_error = tostring(connection_or_error)
     end
 
-    self:render_tabs()
-    self:render_body()
     self:refresh_alarms()
     self.alarm_timer = gears.timer({
         timeout = 60,
@@ -676,6 +702,7 @@ function M.new(clock, options)
     })
 
     self:apply_display_metrics(options.screen)
+    self:refresh_events()
 
     return self
 end
@@ -755,6 +782,11 @@ function M:apply_display_metrics(target_screen)
         tostring(workarea.height),
     }, ":")
 
+    if self.display_metrics_key == metrics_key then
+        return false
+    end
+    self.display_metrics_key = metrics_key
+
     self.display_screen = target_screen
     self.popup.screen = target_screen
     self.colors._layout_scale = layout_scale
@@ -771,11 +803,6 @@ function M:apply_display_metrics(target_screen)
     self.popup.minimum_width = math.min(scale_px(340, self.colors), maximum_width)
     self.popup.maximum_height = maximum_height
     self.popup.offset = { x = 0, y = scale_px(4, self.colors) }
-
-    if self.display_metrics_key == metrics_key then
-        return false
-    end
-    self.display_metrics_key = metrics_key
 
     self.widget.spacing = scale_px(4, self.colors)
     self.alarm_panel_content.spacing = scale_px(4, self.colors)
@@ -810,7 +837,8 @@ function M:apply_display_metrics(target_screen)
         "×", function() self.popup.visible = false end, self.colors, false, 30
     )
     self.header:add(self.header_close_button)
-    self:render_tabs()
+    self:render_tabs(true)
+    self.body_dirty = true
     self:render_body()
     return true
 end
@@ -832,25 +860,32 @@ function M:show(anchor_geometry)
 
     self.anchor_geometry = anchor_geometry
     self.popup:move_next_to(anchor_geometry)
+    self:ensure_body()
     self.popup.visible = true
-    self:refresh_alarms()
 
     if self.page == "calendar" then
-        self:refresh_events()
-    else
-        self:render_body()
+        if not self.events_loaded and not self.events_pending then
+            self:refresh_events()
+        end
+    elseif not self.alarms_loaded and not self.alarms_pending then
+        self:refresh_alarms()
     end
 end
 
-function M:render_tabs()
+function M:render_tabs(force)
     if not self.tabs then
         return
     end
+    if not force and self.rendered_tabs_page == self.page then
+        return
+    end
+
     self.tabs:reset()
     self.tabs:add(make_button("Calendar", function() self:set_page("calendar") end,
         self.colors, self.page == "calendar", nil, 12))
     self.tabs:add(make_button("Alarms", function() self:set_page("alarms") end,
         self.colors, self.page == "alarms", nil, 12))
+    self.rendered_tabs_page = self.page
 end
 
 function M:set_page(page)
@@ -993,7 +1028,7 @@ function M:show_calendar_page(anchor_geometry)
     self:apply_display_metrics()
     self.page = "calendar"
     self:render_tabs()
-    self:render_body()
+    self:ensure_body()
 
     anchor_geometry = anchor_geometry or self.clock_anchor_geometry or self.anchor_geometry
     if type(anchor_geometry) == "table"
@@ -1007,8 +1042,9 @@ function M:show_calendar_page(anchor_geometry)
     end
 
     self.popup.visible = true
-    self:refresh_events()
-    self:refresh_alarms()
+    if not self.events_loaded and not self.events_pending then
+        self:refresh_events()
+    end
 end
 
 function M:show_alarm_page(anchor_geometry)
@@ -1016,7 +1052,7 @@ function M:show_alarm_page(anchor_geometry)
     self:apply_display_metrics()
     self.page = "alarms"
     self:render_tabs()
-    self:render_body()
+    self:ensure_body()
 
     anchor_geometry = anchor_geometry or self.alarm_anchor_geometry or self.anchor_geometry
     if type(anchor_geometry) == "table"
@@ -1029,7 +1065,9 @@ function M:show_alarm_page(anchor_geometry)
     end
 
     self.popup.visible = true
-    self:refresh_alarms()
+    if not self.alarms_loaded and not self.alarms_pending then
+        self:refresh_alarms()
+    end
 end
 
 function M:toggle_panel_alarm()
@@ -1053,16 +1091,41 @@ function M:toggle_panel_alarm()
 end
 
 function M:refresh_alarms()
+    if self.alarms_pending then
+        return
+    end
+    self.alarms_pending = true
+
     self:run_helper({ "list" }, function(success, result)
+        self.alarms_pending = false
+
         if not success then
-            self.alarm_error = tostring(result)
+            local next_error = tostring(result)
+            local changed = self.alarm_error ~= next_error
+            self.alarm_error = next_error
+            self.alarms_loaded = false
+            if changed and (self.page == "alarms" or self.rendered_body_page == "alarms") then
+                self.body_dirty = true
+                if self.page == "alarms" and self.popup.visible then
+                    self:render_body()
+                end
+            end
             return
         end
 
+        local next_alarms = result.alarms or {}
+        local next_alarm = result.next_alarm
+        local next_default_sound = result.default_sound or self.default_sound
+        local changed = not values_equal(self.alarms, next_alarms)
+            or not values_equal(self.next_alarm, next_alarm)
+            or self.default_sound ~= next_default_sound
+            or self.alarm_error ~= nil
+
         self.alarm_error = nil
-        self.alarms = result.alarms or {}
-        self.next_alarm = result.next_alarm
-        self.default_sound = result.default_sound or self.default_sound
+        self.alarms = next_alarms
+        self.next_alarm = next_alarm
+        self.default_sound = next_default_sound
+        self.alarms_loaded = true
 
         if self.panel_alarm_id then
             local selected_alarm_exists = false
@@ -1075,6 +1138,7 @@ function M:refresh_alarms()
 
             if not selected_alarm_exists then
                 self.panel_alarm_id = nil
+                changed = true
                 local saved, save_error = store_panel_alarm_id(nil)
                 if not saved then
                     self.panel_alarm_error = tostring(save_error)
@@ -1084,19 +1148,29 @@ function M:refresh_alarms()
             end
         end
 
-        self:update_panel_indicator()
-
-        if self.page == "alarms" and self.popup.visible then
-            self:render_body()
+        if changed then
+            self:update_panel_indicator()
+            if self.page == "alarms" or self.rendered_body_page == "alarms" then
+                self.body_dirty = true
+                if self.page == "alarms" and self.popup.visible then
+                    self:render_body()
+                end
+            end
         end
     end)
 end
 
 function M:refresh_events()
     if not self.connection then
-        self.event_error = self.event_error or "D-Bus session connection is unavailable."
-        if self.popup.visible and self.page == "calendar" then
-            self:render_body()
+        local next_error = self.event_error or "D-Bus session connection is unavailable."
+        local changed = self.event_error ~= next_error
+        self.event_error = next_error
+        self.events_loaded = true
+        if changed and (self.page == "calendar" or self.rendered_body_page == "calendar") then
+            self.body_dirty = true
+            if self.popup.visible and self.page == "calendar" then
+                self:render_body()
+            end
         end
         return
     end
@@ -1104,7 +1178,7 @@ function M:refresh_events()
     local start_timestamp, end_timestamp = month_grid_range(self.month_year, self.month)
     self.event_request_serial = self.event_request_serial + 1
     local request_serial = self.event_request_serial
-    self.event_error = nil
+    self.events_pending = true
 
     local ok, error_message = pcall(function()
         self.connection:call(
@@ -1122,18 +1196,19 @@ function M:refresh_events()
                     return
                 end
 
+                self.events_pending = false
                 local call_ok, reply_or_error = pcall(function()
                     return connection:call_finish(result)
                 end)
+                local next_events = {}
+                local next_error
                 if not call_ok or not reply_or_error then
-                    self.events = {}
-                    self.event_error = tostring(reply_or_error)
+                    next_error = tostring(reply_or_error)
                 else
                     local array = reply_or_error:get_child_value(0)
-                    local events = {}
                     for index = 0, array:n_children() - 1 do
                         local event_variant = array:get_child_value(index)
-                        table.insert(events, {
+                        table.insert(next_events, {
                             uid = get_event_variant_value(event_variant, 0),
                             color = get_event_variant_value(event_variant, 1),
                             summary = get_event_variant_value(event_variant, 2),
@@ -1143,23 +1218,43 @@ function M:refresh_events()
                             modified = tonumber(get_event_variant_value(event_variant, 6)),
                         })
                     end
-                    self.events = events
-                    self.event_error = nil
                 end
 
-                if self.popup.visible and self.page == "calendar" then
-                    self:render_body()
+                local changed = not values_equal(self.events, next_events)
+                    or self.event_error ~= next_error
+                self.events = next_events
+                self.event_error = next_error
+                self.events_loaded = next_error == nil
+
+                if changed and (self.page == "calendar" or self.rendered_body_page == "calendar") then
+                    self.body_dirty = true
+                    if self.popup.visible and self.page == "calendar" then
+                        self:render_body()
+                    end
                 end
             end
         )
     end)
 
     if not ok then
+        self.events_pending = false
+        local next_error = tostring(error_message)
+        local changed = not values_equal(self.events, {}) or self.event_error ~= next_error
         self.events = {}
-        self.event_error = tostring(error_message)
-        if self.popup.visible and self.page == "calendar" then
-            self:render_body()
+        self.event_error = next_error
+        self.events_loaded = false
+        if changed and (self.page == "calendar" or self.rendered_body_page == "calendar") then
+            self.body_dirty = true
+            if self.popup.visible and self.page == "calendar" then
+                self:render_body()
+            end
         end
+    end
+end
+
+function M:ensure_body()
+    if self.body_dirty or self.rendered_body_page ~= self.page then
+        self:render_body()
     end
 end
 
@@ -1171,6 +1266,8 @@ function M:render_body()
         self:render_calendar()
     end
     self:apply_text_scaling()
+    self.body_dirty = false
+    self.rendered_body_page = self.page
 end
 
 function M:apply_text_scaling()
