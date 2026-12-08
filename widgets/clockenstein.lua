@@ -843,6 +843,15 @@ function M:apply_display_metrics(target_screen)
     return true
 end
 
+function M:prepare_popup_size()
+    -- awful.popup:move_next_to() makes the popup visible before applying its
+    -- newly measured size. Pre-fit the current widget tree to avoid exposing
+    -- the previous geometry for a frame on slower systems.
+    if type(self.popup._apply_size_now) == "function" then
+        self.popup:_apply_size_now(false)
+    end
+end
+
 function M:show(anchor_geometry)
     self.close_timer:stop()
     self:apply_display_metrics()
@@ -859,8 +868,9 @@ function M:show(anchor_geometry)
     end
 
     self.anchor_geometry = anchor_geometry
-    self.popup:move_next_to(anchor_geometry)
     self:ensure_body()
+    self:prepare_popup_size()
+    self.popup:move_next_to(anchor_geometry)
     self.popup.visible = true
 
     if self.page == "calendar" then
@@ -1029,6 +1039,7 @@ function M:show_calendar_page(anchor_geometry)
     self.page = "calendar"
     self:render_tabs()
     self:ensure_body()
+    self:prepare_popup_size()
 
     anchor_geometry = anchor_geometry or self.clock_anchor_geometry or self.anchor_geometry
     if type(anchor_geometry) == "table"
@@ -1053,6 +1064,7 @@ function M:show_alarm_page(anchor_geometry)
     self.page = "alarms"
     self:render_tabs()
     self:ensure_body()
+    self:prepare_popup_size()
 
     anchor_geometry = anchor_geometry or self.alarm_anchor_geometry or self.anchor_geometry
     if type(anchor_geometry) == "table"
