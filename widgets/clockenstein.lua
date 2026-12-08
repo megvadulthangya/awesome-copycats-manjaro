@@ -672,7 +672,7 @@ function M.new(clock, options)
             if self.display_screen == changed_screen then
                 self:apply_display_metrics(changed_screen)
                 if self.popup.visible and self.anchor_geometry then
-                    self.popup:move_next_to(self.anchor_geometry)
+                    self:show_popup_at(self.anchor_geometry)
                 end
             end
         end
@@ -880,6 +880,39 @@ function M:prepare_popup_size()
     self.popup.maximum_height = height
 end
 
+function M:show_popup_at(anchor_geometry)
+    if type(anchor_geometry) == "table"
+        and type(anchor_geometry.x) == "number"
+        and type(anchor_geometry.y) == "number"
+        and type(anchor_geometry.width) == "number"
+        and type(anchor_geometry.height) == "number" then
+        self.anchor_geometry = anchor_geometry
+
+        -- awful.popup:move_next_to() maps the popup before it measures and
+        -- positions it. Do the same preparation while it is still hidden:
+        -- _apply_size_now() uses widget_geo to calculate the final placement.
+        -- Only expose the popup after both size and position are settled.
+        local private = self.popup._private
+        if private and type(self.popup._apply_size_now) == "function" then
+            private.widget_geo = anchor_geometry
+            local ok, err = pcall(function()
+                self.popup:_apply_size_now(true)
+            end)
+            private.widget_geo = nil
+            if not ok then
+                error(err)
+            end
+        else
+            -- Compatibility fallback for AwesomeWM builds without the
+            -- synchronous popup sizing method.
+            self.popup:move_next_to(anchor_geometry)
+            return
+        end
+    end
+
+    self.popup.visible = true
+end
+
 function M:show(anchor_geometry)
     self.close_timer:stop()
     self:apply_display_metrics()
@@ -897,8 +930,7 @@ function M:show(anchor_geometry)
 
     self.anchor_geometry = anchor_geometry
     self:ensure_body()
-    self.popup:move_next_to(anchor_geometry)
-    self.popup.visible = true
+    self:show_popup_at(anchor_geometry)
 
     if self.page == "calendar" then
         if not self.events_loaded and not self.events_pending then
@@ -926,9 +958,19 @@ function M:render_tabs(force)
 end
 
 function M:set_page(page)
+    local popup_was_visible = self.popup.visible
     self.page = page
     self:render_tabs()
     self:render_body()
+
+    -- Keep the popup mapped during a page switch. render_body() measures and
+    -- fixes the new page's dimensions synchronously; then update its anchor
+    -- placement without passing through move_next_to()'s early map operation.
+    if popup_was_visible then
+        self:show_popup_at(self.anchor_geometry)
+    end
+
+
     if page == "calendar" then
         self:refresh_events()
     else
@@ -1075,10 +1117,9 @@ function M:show_calendar_page(anchor_geometry)
         and type(anchor_geometry.height) == "number" then
         self.clock_anchor_geometry = anchor_geometry
         self.anchor_geometry = anchor_geometry
-        self.popup:move_next_to(anchor_geometry)
     end
 
-    self.popup.visible = true
+    self:show_popup_at(anchor_geometry)
     if not self.events_loaded and not self.events_pending then
         self:refresh_events()
     end
@@ -1098,10 +1139,9 @@ function M:show_alarm_page(anchor_geometry)
         and type(anchor_geometry.width) == "number"
         and type(anchor_geometry.height) == "number" then
         self.anchor_geometry = anchor_geometry
-        self.popup:move_next_to(anchor_geometry)
     end
 
-    self.popup.visible = true
+    self:show_popup_at(anchor_geometry)
     if not self.alarms_loaded and not self.alarms_pending then
         self:refresh_alarms()
     end
