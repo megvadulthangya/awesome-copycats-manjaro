@@ -13,6 +13,49 @@ local GLib       = lgi.GLib
 
 local M = {}
 
+local TEXT_STYLES = setmetatable({}, { __mode = "k" })
+
+local function clamp(value, minimum, maximum)
+    return math.max(minimum, math.min(maximum, value))
+end
+
+local function scale_px(value, colors)
+    local scale = colors and tonumber(colors._layout_scale) or 1
+    return math.floor((tonumber(value) or 0) * scale + 0.5)
+end
+
+local function apply_text_scale(widget, scale)
+    local style = TEXT_STYLES[widget]
+    if not style then
+        return
+    end
+
+    local color_markup = style.color
+        and (' foreground="' .. style.color .. '"')
+        or ""
+    local scaled_size = style.size and style.size * (scale or 1)
+    local size_markup = scaled_size
+        and (' size="' .. tostring(math.floor(scaled_size * 1024 + 0.5)) .. '"')
+        or ""
+    local weight_markup = style.bold and ' weight="bold"' or ""
+
+    widget:set_markup(
+        "<span" .. color_markup .. size_markup .. weight_markup .. ">"
+            .. style.text .. "</span>"
+    )
+end
+
+local function apply_text_tree(root, scale)
+    if not root or type(root.get_all_children) ~= "function" then
+        return
+    end
+
+    apply_text_scale(root, scale)
+    for _, child in ipairs(root:get_all_children()) do
+        apply_text_scale(child, scale)
+    end
+end
+
 local BUS_NAME      = "org.x.clockenstein.Calendar.Service"
 local BUS_PATH      = "/org/x/clockenstein/Calendar/Service"
 local BUS_INTERFACE = "org.x.clockenstein.Calendar.Service"
@@ -177,21 +220,13 @@ end
 
 local function make_text(value, color, size, bold)
     local widget = wibox.widget.textbox()
-    local text = escape_markup(value)
-    local color_markup = color and (' foreground="' .. safe_color(color, "#D8DEE9") .. '"') or ""
-
-    -- Pango expects integer font sizes in 1/1024 points.
-    local numeric_size = tonumber(size)
-    local size_markup = numeric_size
-        and (' size="' .. tostring(math.floor(numeric_size * 1024 + 0.5)) .. '"')
-        or ""
-
-    local weight_markup = bold and ' weight="bold"' or ""
-
-    widget:set_markup(
-        "<span" .. color_markup .. size_markup .. weight_markup .. ">" .. text .. "</span>"
-    )
-
+    TEXT_STYLES[widget] = {
+        text = escape_markup(value),
+        color = color and safe_color(color, "#D8DEE9") or nil,
+        size = tonumber(size),
+        bold = bold == true,
+    }
+    apply_text_scale(widget)
     return widget
 end
 
@@ -208,7 +243,8 @@ local function make_button(label, callback, colors, active, width, horizontal_pa
     if padding == nil then
         padding = width and 0 or 6
     end
-    local padded_text = wibox.container.margin(text, padding, padding, 0, 0)
+    local scaled_padding = scale_px(padding, colors)
+    local padded_text = wibox.container.margin(text, scaled_padding, scaled_padding, 0, 0)
 
     local background = wibox.container.background(
         padded_text,
@@ -216,10 +252,12 @@ local function make_button(label, callback, colors, active, width, horizontal_pa
         gears.shape.rounded_rect
     )
 
-    local button = wibox.container.margin(background, 6, 6, 3, 3)
+    local button = wibox.container.margin(
+        background, scale_px(6, colors), scale_px(6, colors), scale_px(3, colors), scale_px(3, colors)
+    )
 
     if width then
-        button.forced_width = width
+        button.forced_width = scale_px(width, colors)
     end
 
     button:buttons(gears.table.join(awful.button({}, 1, callback)))
@@ -417,6 +455,10 @@ function M.new(clock, options)
         panel_alarm_id = load_panel_alarm_id(),
         panel_alarm_error = nil,
         panel_display = load_panel_display_options(),
+        alarm_page_index = 1,
+        display_metrics_key = nil,
+        display_screen = nil,
+        compact = false,
         page = "calendar",
         selected_date = os.date("*t"),
         month_year = os.date("%Y"),
@@ -439,27 +481,31 @@ function M.new(clock, options)
         green = options.green or "#A3BE8C",
         red = options.red or "#BF616A",
         font = options.font or "Terminus 10",
+        _layout_scale = 1,
+        _text_scale = 1,
     }
 
     self.widget = wibox.layout.fixed.horizontal()
-    self.widget.spacing = 4
+    self.widget.spacing = scale_px(4, self.colors)
 
     self.clock_area = wibox.container.background(clock)
     self.widget:add(self.clock_area)
 
-    local alarm_panel_content = wibox.layout.fixed.horizontal()
-    alarm_panel_content.spacing = 4
+    self.alarm_panel_content = wibox.layout.fixed.horizontal()
+    self.alarm_panel_content.spacing = scale_px(4, self.colors)
 
     self.alarm_icon = make_text("◷", self.colors.accent, 12, true)
     self.alarm_icon.align = "center"
     self.alarm_icon.valign = "center"
-    alarm_panel_content:add(self.alarm_icon)
+    self.alarm_panel_content:add(self.alarm_icon)
 
     self.alarm_time = make_text("", self.colors.accent, 9, true)
     self.alarm_time.valign = "center"
-    alarm_panel_content:add(self.alarm_time)
+    self.alarm_panel_content:add(self.alarm_time)
 
-    self.alarm_panel = wibox.container.margin(alarm_panel_content, 3, 3, 0, 0)
+    self.alarm_panel = wibox.container.margin(
+        self.alarm_panel_content, scale_px(3, self.colors), scale_px(3, self.colors), 0, 0
+    )
     self.alarm_panel.visible = false
     self.widget:add(self.alarm_panel)
 
@@ -467,13 +513,16 @@ function M.new(clock, options)
     self.body = wibox.layout.fixed.vertical()
     self.body.spacing = 5
 
-    local header = wibox.layout.fixed.horizontal()
-    header.spacing = 8
-    header:add(self.title_label)
-    local header_spacer = wibox.widget.textbox(" ")
-    header_spacer.forced_width = 1
-    header:add(header_spacer)
-    header:add(make_button("×", function() self.popup.visible = false end, self.colors, false, 30))
+    self.header = wibox.layout.fixed.horizontal()
+    self.header.spacing = scale_px(8, self.colors)
+    self.header:add(self.title_label)
+    self.header_spacer = wibox.widget.textbox(" ")
+    self.header_spacer.forced_width = scale_px(1, self.colors)
+    self.header:add(self.header_spacer)
+    self.header_close_button = make_button(
+        "×", function() self.popup.visible = false end, self.colors, false, 30
+    )
+    self.header:add(self.header_close_button)
 
     local tabs = wibox.layout.fixed.horizontal()
     tabs.spacing = 4
@@ -487,32 +536,36 @@ function M.new(clock, options)
     self.form_input = wibox.widget.textbox()
     self.form_input:set_text("")
     self.form_input:set_font(self.colors.font)
-    local form_row = wibox.layout.fixed.horizontal()
-    form_row.spacing = 8
-    form_row:add(self.form_label)
-    form_row:add(self.form_input)
+    self.form_row = wibox.layout.fixed.horizontal()
+    self.form_row.spacing = scale_px(8, self.colors)
+    self.form_row:add(self.form_label)
+    self.form_row:add(self.form_input)
     self.form_hint = make_text("Enter to continue · Esc to cancel", self.colors.muted, 9, false)
-    local form_layout = wibox.layout.fixed.vertical()
-    form_layout.spacing = 3
-    form_layout:add(form_row)
-    form_layout:add(self.form_hint)
+    self.form_layout = wibox.layout.fixed.vertical()
+    self.form_layout.spacing = scale_px(3, self.colors)
+    self.form_layout:add(self.form_row)
+    self.form_layout:add(self.form_hint)
+    self.form_margin = wibox.container.margin(
+        self.form_layout, scale_px(8, self.colors), scale_px(8, self.colors), scale_px(6, self.colors), scale_px(6, self.colors)
+    )
     self.form_area = wibox.container.background(
-        wibox.container.margin(form_layout, 8, 8, 6, 6),
-        self.colors.bg_alt,
-        gears.shape.rounded_rect
+        self.form_margin, self.colors.bg_alt, gears.shape.rounded_rect
     )
     self.form_area.visible = false
 
-    local content = wibox.layout.fixed.vertical()
-    content.spacing = 8
-    content:add(header)
-    content:add(tabs)
-    content:add(self.body)
-    content:add(self.form_area)
 
-    local framed_content = wibox.container.margin(content, 12, 12, 10, 10)
+    self.content = wibox.layout.fixed.vertical()
+    self.content.spacing = scale_px(8, self.colors)
+    self.content:add(self.header)
+    self.content:add(tabs)
+    self.content:add(self.body)
+    self.content:add(self.form_area)
+
+    self.framed_content = wibox.container.margin(
+        self.content, scale_px(12, self.colors), scale_px(12, self.colors), scale_px(10, self.colors), scale_px(10, self.colors)
+    )
     local background = wibox.container.background(
-        framed_content,
+        self.framed_content,
         self.colors.bg,
         gears.shape.rounded_rect
     )
@@ -545,18 +598,24 @@ function M.new(clock, options)
     })
 
     self.widget:connect_signal("mouse::enter", function(_, geometry)
-        self.anchor_geometry = geometry
-        self:show(geometry)
+        self.anchor_geometry = geometry or self.anchor_geometry
+        self:apply_display_metrics()
     end)
     self.widget:connect_signal("mouse::leave", function()
         self.close_timer:start()
+    end)
+    self.clock_area:connect_signal("mouse::enter", function(_, geometry)
+        self.clock_anchor_geometry = geometry or self.anchor_geometry
+        self:show_calendar_page(self.clock_anchor_geometry)
     end)
     self.clock_area:connect_signal("button::press", function(_, _, _, button, _, geometry)
         if button == 1 then
             if self.popup.visible then
                 self.popup.visible = false
             else
-                self:show(geometry or self.anchor_geometry)
+                self:show_calendar_page(
+                    geometry or self.clock_anchor_geometry or self.anchor_geometry
+                )
             end
         end
     end)
@@ -579,6 +638,22 @@ function M.new(clock, options)
         end
     end)
 
+    local screen_module = rawget(_G, "screen")
+    if screen_module and screen_module.connect_signal then
+        self.screen_metrics_handler = function(changed_screen)
+            if self.display_screen == changed_screen then
+                self:apply_display_metrics(changed_screen)
+                if self.popup.visible and self.anchor_geometry then
+                    self.popup:move_next_to(self.anchor_geometry)
+                end
+            end
+        end
+        screen_module.connect_signal("property::workarea", self.screen_metrics_handler)
+        screen_module.connect_signal("property::geometry", self.screen_metrics_handler)
+        screen_module.connect_signal("property::dpi", self.screen_metrics_handler)
+        screen_module.connect_signal("property::outputs", self.screen_metrics_handler)
+    end
+
     local connected, connection_or_error = pcall(function()
         return Gio.bus_get_sync(Gio.BusType.SESSION, nil)
     end)
@@ -599,6 +674,8 @@ function M.new(clock, options)
             self:refresh_alarms()
         end,
     })
+
+    self:apply_display_metrics(options.screen)
 
     return self
 end
@@ -636,9 +713,111 @@ function M:subscribe_dbus()
         )
     end)
 end
+local function valid_dpi(value)
+    value = tonumber(value)
+    return value and value >= 50 and value <= 300 and value or nil
+end
+
+function M:apply_display_metrics(target_screen)
+    if not target_screen then
+        local pointer = rawget(_G, "mouse")
+        target_screen = pointer and pointer.screen or nil
+    end
+    target_screen = target_screen or awful.screen.focused()
+    if not target_screen then
+        return false
+    end
+
+    local workarea = target_screen.workarea or target_screen.geometry
+    if type(workarea) ~= "table"
+        or type(workarea.width) ~= "number"
+        or type(workarea.height) ~= "number" then
+        return false
+    end
+
+    local screen_dpi = valid_dpi(target_screen.dpi) or 96
+    local preferred_dpi = valid_dpi(target_screen.preferred_dpi)
+    local effective_dpi = preferred_dpi or screen_dpi
+
+    local layout_scale = clamp(effective_dpi / 96, 0.75, 1.75)
+    local compact = workarea.width < 1180 or workarea.height < 720
+    if compact then
+        layout_scale = layout_scale * 0.88
+    end
+    layout_scale = clamp(layout_scale, 0.72, 1.65)
+    local text_scale = clamp((effective_dpi / screen_dpi) * 1.12, 1.10, 1.80)
+
+    local metrics_key = table.concat({
+        tostring(target_screen.index or target_screen),
+        tostring(math.floor(effective_dpi + 0.5)),
+        tostring(math.floor(screen_dpi + 0.5)),
+        tostring(workarea.width),
+        tostring(workarea.height),
+    }, ":")
+
+    self.display_screen = target_screen
+    self.popup.screen = target_screen
+    self.colors._layout_scale = layout_scale
+    self.colors._text_scale = text_scale
+    self.compact = compact
+
+    local maximum_width = math.max(
+        1, math.min(scale_px(390, self.colors), math.floor(workarea.width * 0.94))
+    )
+    local maximum_height = math.max(
+        1, math.min(scale_px(640, self.colors), math.floor(workarea.height * 0.92))
+    )
+    self.popup.maximum_width = maximum_width
+    self.popup.minimum_width = math.min(scale_px(340, self.colors), maximum_width)
+    self.popup.maximum_height = maximum_height
+    self.popup.offset = { x = 0, y = scale_px(4, self.colors) }
+
+    if self.display_metrics_key == metrics_key then
+        return false
+    end
+    self.display_metrics_key = metrics_key
+
+    self.widget.spacing = scale_px(4, self.colors)
+    self.alarm_panel_content.spacing = scale_px(4, self.colors)
+    self.alarm_panel.left = scale_px(3, self.colors)
+    self.alarm_panel.right = scale_px(3, self.colors)
+    self.body.spacing = scale_px(5, self.colors)
+    self.header.spacing = scale_px(8, self.colors)
+    self.header_spacer.forced_width = scale_px(1, self.colors)
+    self.form_row.spacing = scale_px(8, self.colors)
+    self.form_layout.spacing = scale_px(3, self.colors)
+    self.form_margin.left = scale_px(8, self.colors)
+    self.form_margin.right = scale_px(8, self.colors)
+    self.form_margin.top = scale_px(6, self.colors)
+    self.form_margin.bottom = scale_px(6, self.colors)
+    self.content.spacing = scale_px(8, self.colors)
+    self.framed_content.left = scale_px(12, self.colors)
+    self.framed_content.right = scale_px(12, self.colors)
+    self.framed_content.top = scale_px(10, self.colors)
+    self.framed_content.bottom = scale_px(10, self.colors)
+
+    local family, size = tostring(self.colors.font):match("^(.-)%s+([%d%.]+)$")
+    if family and size then
+        self.form_input:set_font(family .. " " .. tostring(tonumber(size) * (self.colors._text_scale or 1)))
+    else
+        self.form_input:set_font(self.colors.font)
+    end
+
+    self.header:reset()
+    self.header:add(self.title_label)
+    self.header:add(self.header_spacer)
+    self.header_close_button = make_button(
+        "×", function() self.popup.visible = false end, self.colors, false, 30
+    )
+    self.header:add(self.header_close_button)
+    self:render_tabs()
+    self:render_body()
+    return true
+end
 
 function M:show(anchor_geometry)
     self.close_timer:stop()
+    self:apply_display_metrics()
 
     -- mouse::enter and button::press provide the geometry entry for this widget
     -- from wibox:find_widgets(). Use it as the popup anchor instead of the mouse.
@@ -798,16 +977,43 @@ function M:update_panel_indicator()
     end
 
     local color = alarm.enabled and self.colors.accent or self.colors.muted
+    local icon_size = math.floor(12 * (self.colors._text_scale or 1) * 1024 + 0.5)
+    local time_size = math.floor(9 * (self.colors._text_scale or 1) * 1024 + 0.5)
     self.alarm_icon:set_markup(
-        '<span foreground="' .. color .. '">◷</span>'
+        '<span foreground="' .. color .. '" size="' .. icon_size .. '">◷</span>'
     )
     self.alarm_time:set_markup(
-        '<span foreground="' .. color .. '">' .. escape_markup(alarm.time or "") .. '</span>'
+        '<span foreground="' .. color .. '" size="' .. time_size .. '">'
+            .. escape_markup(alarm.time or "") .. '</span>'
     )
+end
+
+function M:show_calendar_page(anchor_geometry)
+    self.close_timer:stop()
+    self:apply_display_metrics()
+    self.page = "calendar"
+    self:render_tabs()
+    self:render_body()
+
+    anchor_geometry = anchor_geometry or self.clock_anchor_geometry or self.anchor_geometry
+    if type(anchor_geometry) == "table"
+        and type(anchor_geometry.x) == "number"
+        and type(anchor_geometry.y) == "number"
+        and type(anchor_geometry.width) == "number"
+        and type(anchor_geometry.height) == "number" then
+        self.clock_anchor_geometry = anchor_geometry
+        self.anchor_geometry = anchor_geometry
+        self.popup:move_next_to(anchor_geometry)
+    end
+
+    self.popup.visible = true
+    self:refresh_events()
+    self:refresh_alarms()
 end
 
 function M:show_alarm_page(anchor_geometry)
     self.close_timer:stop()
+    self:apply_display_metrics()
     self.page = "alarms"
     self:render_tabs()
     self:render_body()
@@ -964,6 +1170,14 @@ function M:render_body()
     else
         self:render_calendar()
     end
+    self:apply_text_scaling()
+end
+
+function M:apply_text_scaling()
+    local scale = self.colors._text_scale or 1
+    apply_text_tree(self.widget, scale)
+    apply_text_tree(self.content, scale)
+    self:update_panel_indicator()
 end
 
 function M:render_calendar()
@@ -977,7 +1191,7 @@ function M:render_calendar()
     local month_label = os.date("%B %Y", month_timestamp)
 
     local nav = wibox.layout.fixed.horizontal()
-    nav.spacing = 8
+    nav.spacing = scale_px(8, self.colors)
     nav:add(make_button("‹", function()
         self:change_month(-1)
     end, colors, false, 30))
@@ -1003,8 +1217,10 @@ function M:render_calendar()
         local weekday = os.date("%a", timestamp)
         local weekday_text = make_text(weekday, colors.muted, 8, true)
         weekday_text.align = "center"
-        local cell = wibox.container.margin(weekday_text, 1, 1, 3, 3)
-        cell.forced_width = 44
+        local cell = wibox.container.margin(
+            weekday_text, scale_px(1, self.colors), scale_px(1, self.colors), scale_px(3, self.colors), scale_px(3, self.colors)
+        )
+        cell.forced_width = scale_px(44, self.colors)
         weekday_row:add(cell)
     end
     self.body:add(weekday_row)
@@ -1088,7 +1304,7 @@ function M:render_calendar()
             local dots = wibox.widget.textbox()
             dots:set_markup(dots_markup)
             dots.align = "center"
-            dots.forced_height = 6
+            dots.forced_height = scale_px(6, self.colors)
 
             local cell_content = wibox.layout.fixed.vertical()
             cell_content.spacing = 0
@@ -1100,9 +1316,11 @@ function M:render_calendar()
                 is_selected and colors.accent or (is_today and colors.bg_alt or colors.bg),
                 gears.shape.rounded_rect
             )
-            local cell = wibox.container.margin(background, 2, 2, 2, 2)
-            cell.forced_width = 44
-            cell.forced_height = 36
+            local cell = wibox.container.margin(
+                background, scale_px(2, self.colors), scale_px(2, self.colors), scale_px(2, self.colors), scale_px(2, self.colors)
+            )
+            cell.forced_width = scale_px(44, self.colors)
+            cell.forced_height = scale_px(36, self.colors)
             cell:buttons(gears.table.join(awful.button({}, 1, function()
                 self.selected_date = os.date("*t", cell_timestamp)
                 if cell_month ~= self.month or cell_year ~= self.month_year then
@@ -1141,14 +1359,15 @@ function M:render_calendar()
         if #matching == 0 then
             self.body:add(make_text("No events for this day", colors.muted, 9, false))
         else
+            local event_limit = self.compact and 3 or 6
             for index, event in ipairs(matching) do
-                if index > 6 then
-                    self.body:add(make_text("And " .. tostring(#matching - 6) .. " more event(s)…", colors.muted, 9, false))
+                if index > event_limit then
+                    self.body:add(make_text("And " .. tostring(#matching - event_limit) .. " more event(s)…", colors.muted, 9, false))
                     break
                 end
 
                 local row = wibox.layout.fixed.horizontal()
-                row.spacing = 6
+                row.spacing = scale_px(6, self.colors)
                 local color = safe_color(event.color, colors.accent)
                 row:add(make_text("●", color, 10, true))
 
@@ -1164,7 +1383,9 @@ function M:render_calendar()
                 end
                 text_column:add(make_text(time_text, colors.muted, 8, false))
                 row:add(text_column)
-                self.body:add(wibox.container.margin(row, 2, 2, 2, 1))
+                self.body:add(wibox.container.margin(
+                    row, scale_px(2, self.colors), scale_px(2, self.colors), scale_px(2, self.colors), scale_px(1, self.colors)
+                ))
             end
         end
     end
@@ -1206,7 +1427,7 @@ function M:render_alarms()
     local colors = self.colors
 
     local top = wibox.layout.fixed.horizontal()
-    top.spacing = 8
+    top.spacing = scale_px(8, self.colors)
     top:add(make_text("Configured alarms", colors.fg, 11, true))
     top:add(make_button("+ Add", function()
         self:start_alarm_form(nil)
@@ -1274,10 +1495,12 @@ function M:render_alarms()
         "Clock panel display · applies when a panel alarm is selected",
         colors.fg, 9, true
     ))
-    self.body:add(make_text(
-        "Choose whether the panel shows the alarm icon and its time.",
-        colors.muted, 8, false
-    ))
+    if not self.compact then
+        self.body:add(make_text(
+            "Choose whether the panel shows the alarm icon and its time.",
+            colors.muted, 8, false
+        ))
+    end
 
     local panel_display_controls = wibox.layout.fixed.horizontal()
     panel_display_controls.spacing = 4
@@ -1306,12 +1529,39 @@ function M:render_alarms()
         ))
     end
 
-    for _, alarm in ipairs(alarms) do
+    local page_size = self.compact and 3 or 6
+    local page_count = math.max(1, math.ceil(#alarms / page_size))
+    self.alarm_page_index = clamp(self.alarm_page_index or 1, 1, page_count)
+
+    if page_count > 1 then
+        local pager = wibox.layout.fixed.horizontal()
+        pager.spacing = scale_px(4, self.colors)
+        pager:add(make_button("‹", function()
+            self.alarm_page_index = math.max(1, self.alarm_page_index - 1)
+            self:render_body()
+        end, colors, false, 30))
+        local page_label = make_text(
+            "Page " .. self.alarm_page_index .. " of " .. page_count,
+            colors.muted, 8, false
+        )
+        page_label.valign = "center"
+        pager:add(wibox.container.place(page_label, "center", "center"))
+        pager:add(make_button("›", function()
+            self.alarm_page_index = math.min(page_count, self.alarm_page_index + 1)
+            self:render_body()
+        end, colors, false, 30))
+        self.body:add(pager)
+    end
+
+    local first_alarm = (self.alarm_page_index - 1) * page_size + 1
+    local last_alarm = math.min(#alarms, first_alarm + page_size - 1)
+    for index = first_alarm, last_alarm do
+        local alarm = alarms[index]
         local entry = wibox.layout.fixed.vertical()
-        entry.spacing = 3
+        entry.spacing = scale_px(3, self.colors)
 
         local details = wibox.layout.fixed.horizontal()
-        details.spacing = 8
+        details.spacing = scale_px(8, self.colors)
         details:add(make_text(alarm.time or "--:--", colors.accent, 13, true))
 
         local label_column = wibox.layout.fixed.vertical()
@@ -1322,7 +1572,7 @@ function M:render_alarms()
         entry:add(details)
 
         local actions = wibox.layout.fixed.horizontal()
-        actions.spacing = 3
+        actions.spacing = scale_px(3, self.colors)
         actions:add(make_button(alarm.enabled and "Disable" or "Enable", function()
             self:run_helper({ "enable", alarm.id, alarm.enabled and "0" or "1" }, function(success, result)
                 if not success then
@@ -1359,10 +1609,12 @@ function M:render_alarms()
         self.body:add(row_background)
     end
 
-    self.body:add(make_text(
-        "One-time: set a date · Repeat: leave date empty and choose weekdays · Empty weekdays = every day",
-        colors.muted, 8, false
-    ))
+    if not self.compact then
+        self.body:add(make_text(
+            "One-time: set a date · Repeat: leave date empty and choose weekdays · Empty weekdays = every day",
+            colors.muted, 8, false
+        ))
+    end
 end
 
 function M:run_form_prompt(label, initial, hint, callback)

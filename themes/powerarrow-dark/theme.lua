@@ -95,28 +95,32 @@ local separators = lain.util.separators
 local keyboardlayout = awful.widget.keyboardlayout:new()
 
 -- Textclock
-local clockicon = wibox.widget.imagebox(theme.widget_clock)
-local clock = awful.widget.watch(
-    "date +'%a %d %b %R'", 60,
-    function(widget, stdout)
-        widget:set_markup(" " .. markup.font(theme.font, stdout))
-    end
-)
-
 -- Clockenstein calendar and alarms
 -- The widget uses Clockenstein's D-Bus service and shared AlarmStore.
 -- Popup rendering and alarm controls are implemented natively with AwesomeWM.
-local clockenstein = require("widgets.clockenstein").new(clock, {
-    font = "Terminus 10",
-    fg = theme.fg_normal,
-    bg = theme.bg_normal,
-    bg_alt = theme.bg_focus,
-    accent = theme.fg_focus,
-    border = theme.border_normal,
-    muted = "#616E88",
-    green = "#A3BE8C",
-    red = theme.fg_urgent,
-})
+local Clockenstein = require("widgets.clockenstein")
+
+local function create_clockenstein_for_screen(s)
+    local clock = awful.widget.watch(
+        "date +'%a %d %b %R'", 60,
+        function(widget, stdout)
+            widget:set_markup(" " .. markup.font(theme.font, stdout))
+        end
+    )
+
+    return Clockenstein.new(clock, {
+        font = "Terminus 10",
+        fg = theme.fg_normal,
+        bg = theme.bg_normal,
+        bg_alt = theme.bg_focus,
+        accent = theme.fg_focus,
+        border = theme.border_normal,
+        muted = "#616E88",
+        green = "#A3BE8C",
+        red = theme.fg_urgent,
+        screen = s,
+    })
+end
 
 -- MPD
 local musicplr = _G.terminal .. " -title Music -e ncmpcpp"
@@ -264,6 +268,7 @@ local arrl_dl = separators.arrow_left(theme.bg_focus, "alpha")
 local arrl_ld = separators.arrow_left("alpha", theme.bg_focus)
 
 function theme.at_screen_connect(s)
+    local clockenstein = create_clockenstein_for_screen(s)
     -- Quake application
     s.quake = lain.util.quake({ app = _G.terminal })
 
