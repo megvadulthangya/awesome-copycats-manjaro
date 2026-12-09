@@ -106,22 +106,29 @@ theme.titlebar_maximized_button_normal_inactive = theme.dir .. "/icons/titlebar/
 local markup = lain.util.markup
 local separators = lain.util.separators
 
--- Normális óra widget
-local clockicon = wibox.widget.imagebox(theme.widget_clock)
-local mytextclock = wibox.widget.textclock(markup.fontfg(theme.font, "#D8DEE9", " %H:%M "))
-mytextclock:buttons(gears.table.join(
-    awful.button({}, 1, function() awful.spawn.with_shell("gnome-calendar") end)
-))
+-- Clockenstein calendar and alarm integration
+local Clockenstein = require("widgets.clockenstein")
 
--- Calendar
-theme.cal = lain.widget.cal({
-    attach_to = { mytextclock },
-    notification_preset = {
-        font = "Terminus 10",
-        fg   = theme.fg_normal,
-        bg   = theme.bg_normal
+local function create_clockenstein_for_screen(s)
+    local clock = wibox.widget {
+        wibox.widget.imagebox(theme.widget_clock),
+        wibox.widget.textclock(markup.fontfg(theme.font, "#D8DEE9", " %H:%M ")),
+        layout = wibox.layout.align.horizontal,
     }
-})
+
+    return Clockenstein.new(clock, {
+        font = "Terminus 10",
+        fg = theme.fg_normal,
+        bg = theme.bg_normal,
+        bg_alt = theme.bg_focus,
+        accent = theme.fg_focus,
+        border = theme.border_normal,
+        muted = "#616E88",
+        green = "#A3BE8C",
+        red = theme.fg_urgent,
+        screen = s,
+    })
+end
 
 -- Taskwarrior
 local task = wibox.widget.imagebox(theme.widget_task)
@@ -284,6 +291,7 @@ local function pl(widget, bgcolor, padding)
 end
 
 function theme.at_screen_connect(s)
+    local clockenstein = create_clockenstein_for_screen(s)
     -- Quake application
     s.quake = lain.util.quake({ app = _G.terminal })
 
@@ -394,7 +402,7 @@ function theme.at_screen_connect(s)
             -- Clock - legsötétebb
             arrow("#2E3440", "#2E3440"),  -- nord0
             wibox.container.background(wibox.container.margin(
-                wibox.widget { clockicon, mytextclock, layout = wibox.layout.align.horizontal }, 
+                clockenstein.widget,
                 dpi(4), dpi(8)), "#2E3440"),
             
             arrow("#2E3440", "alpha"),
