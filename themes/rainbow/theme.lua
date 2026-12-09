@@ -10,6 +10,7 @@ local awful = require("awful")
 local wibox = require("wibox")
 local dpi   = require("beautiful.xresources").apply_dpi
 local beautiful = require("beautiful") -- Szükséges a weather és a global wallpaper eléréséhez
+local Clockenstein = require("widgets.clockenstein")
 
 local os = os
 local my_table = gears.table
@@ -134,19 +135,25 @@ local white  = theme.nord6
 local gray   = theme.nord4
 local blue   = theme.nord8
 
--- Textclock
-local mytextclock = wibox.widget.textclock(markup(blue, " %H:%M "))
-mytextclock.font = theme.font
+-- Clockenstein
+local function create_clockenstein_for_screen(s)
+    -- Preserve the original Rainbow clock format and color.
+    local clock = wibox.widget.textclock(markup(blue, " %H:%M "))
+    clock.font = theme.font
 
--- Calendar
-theme.cal = lain.widget.cal({
-    attach_to = { mytextclock },
-    notification_preset = {
-        font = "Terminus 10",
-        fg   = theme.nord4,
-        bg   = theme.nord0
-    }
-})
+    return Clockenstein.new(clock, {
+        font = theme.font,
+        fg = gray,
+        bg = theme.nord0,
+        bg_alt = theme.nord1,
+        accent = blue,
+        border = theme.nord2,
+        muted = theme.nord3,
+        green = theme.nord14,
+        red = theme.nord11,
+        screen = s,
+    })
+end
 
 -- MPD
 theme.mpd = lain.widget.mpd({
@@ -243,6 +250,8 @@ local function update_txt_layoutbox(s)
 end
 
 function theme.at_screen_connect(s)
+    local clockenstein = create_clockenstein_for_screen(s)
+
     -- Quake application
     s.quake = lain.util.quake({ app = "alacritty" })
 
@@ -319,7 +328,7 @@ function theme.at_screen_connect(s)
             net.widget, -- Hálózat (Új - szolidabb színekkel)
             volumewidget,
             beautiful.weather_widget, -- Időjárás (Új)
-            mytextclock,
+            clockenstein.widget,
         },
     }
     
