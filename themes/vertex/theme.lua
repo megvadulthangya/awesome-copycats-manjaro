@@ -120,25 +120,29 @@ theme.titlebar_maximized_button_focus_active    = theme.default_dir.."/titlebar/
 _G.tagnames = { "", "", "", "", "", "", "" }
 
 local markup = lain.util.markup
+local Clockenstein = require("widgets.clockenstein")
 
--- Clock
---os.setlocale(os.getenv("LANG")) -- to localize the clock
-local mytextclock = wibox.widget.textclock(markup("#E5E9F0", "%a %d %b, %H:%M"))
-mytextclock.font = theme.font
-local clock_icon = wibox.widget.imagebox(theme.clock)
-local clockbg = wibox.container.background(mytextclock, theme.bg_focus, gears.shape.rectangle)
-local clockwidget = wibox.container.margin(clockbg, dpi(0), dpi(3), dpi(5), dpi(5))
+-- Clockenstein
+local function create_clockenstein_for_screen(s)
+    -- Preserve the original Vertex date/time format and typography.
+    local clock = wibox.widget.textclock(
+        markup("#E5E9F0", "%a %d %b, %H:%M")
+    )
+    clock.font = theme.font
 
--- Calendar
-theme.cal = lain.widget.cal({
-    attach_to = { mytextclock },
-    notification_preset = {
-        fg = "#E5E9F0",
+    return Clockenstein.new(clock, {
+        font = theme.font,
+        fg = theme.fg_normal,
         bg = theme.bg_normal,
-        position = "top_middle",
-        font = "Monospace 10"
-    }
-})
+        bg_alt = theme.bg_focus,
+        accent = theme.fg_focus,
+        border = theme.border_normal,
+        muted = theme.bg_focus2,
+        green = "#A3BE8C",
+        red = theme.fg_urgent,
+        screen = s,
+    })
+end
 
 -- Battery
 local baticon = wibox.widget.imagebox(theme.bat000)
@@ -406,6 +410,8 @@ end
 
 
 function theme.at_screen_connect(s)
+    local clockenstein = create_clockenstein_for_screen(s)
+
     -- Quake application
     s.quake = lain.util.quake({ app = _G.terminal, border = theme.border_width })
 
@@ -473,7 +479,7 @@ function theme.at_screen_connect(s)
         { -- Middle widgets
             layout = wibox.layout.flex.horizontal,
             max_widget_size = 1500,
-            mytextclock
+            clockenstein.widget
         },
         { -- Right widgets
             layout = wibox.layout.fixed.horizontal,
