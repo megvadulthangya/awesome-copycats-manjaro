@@ -12,6 +12,7 @@ local awful = require("awful")
 local wibox = require("wibox")
 local dpi   = require("beautiful.xresources").apply_dpi
 local beautiful = require("beautiful") -- Kell a weather widgethez
+local Clockenstein = require("widgets.clockenstein")
 
 local os = os
 local my_table = gears.table
@@ -112,18 +113,25 @@ local separators = lain.util.separators
 local gray       = theme.nord3
 
 -- Textclock
-local mytextclock = wibox.widget.textclock(" %H:%M ")
-mytextclock.font = theme.font
+-- Clockenstein
+local function create_clockenstein_for_screen(s)
+    -- Preserve the original Blackburn clock format and typography.
+    local clock = wibox.widget.textclock(" %H:%M ")
+    clock.font = theme.font
 
--- Calendar
-theme.cal = lain.widget.cal({
-    attach_to = { mytextclock },
-    notification_preset = {
-        font = "Terminus 11",
-        fg   = theme.fg_normal,
-        bg   = theme.bg_normal
-    }
-})
+    return Clockenstein.new(clock, {
+        font = theme.font,
+        fg = theme.fg_normal,
+        bg = theme.bg_normal,
+        bg_alt = theme.nord1,
+        accent = theme.fg_focus,
+        border = theme.border_normal,
+        muted = gray,
+        green = theme.nord14,
+        red = theme.nord11,
+        screen = s,
+    })
+end
 
 -- MPD
 theme.mpd = lain.widget.mpd({
@@ -216,6 +224,8 @@ theme.titlebar_bg_focus = gears.color({
 })
 
 function theme.at_screen_connect(s)
+    local clockenstein = create_clockenstein_for_screen(s)
+
     s.quake = lain.util.quake({ app = _G.terminal })
 
     -- HÁTTÉRKÉP LOGIKA JAVÍTVA
@@ -269,7 +279,7 @@ function theme.at_screen_connect(s)
             bat,
             theme.volume.widget,
             beautiful.weather_widget,
-            mytextclock,
+            clockenstein.widget,
         },
     }
 end
