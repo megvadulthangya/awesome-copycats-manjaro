@@ -136,25 +136,46 @@ theme.titlebar_maximized_button_focus_active = theme.confdir .. "/icons/titlebar
 
 local markup = lain.util.markup
 
--- Textclock with Nord colors
+-- Clockenstein calendar and alarm widget
 os.setlocale(os.getenv("LANG"))
-local clockicon = wibox.widget.imagebox(theme.widget_clock)
-local mytextclock = wibox.widget.textclock(
-    markup(theme.nord9, "%A %d %B ") .. 
-    markup(theme.nord12, ">") .. 
-    markup(theme.nord8, " %H:%M ")
-)
-mytextclock.font = theme.font
+local Clockenstein = require("widgets.clockenstein")
 
--- Calendar
-theme.cal = lain.widget.cal({
-    attach_to = { mytextclock },
-    notification_preset = {
-        font = "Terminus 10",
-        fg   = theme.nord4,
-        bg   = theme.nord0
+local function create_clockenstein_for_screen(s)
+    local clock = awful.widget.watch(
+        "date +'%A %d %B|%H:%M'", 60,
+        function(widget, stdout)
+            local date_text, time_text = stdout:match("^(.-)|(%d%d:%d%d)")
+            if not date_text or not time_text then
+                return
+            end
+
+            widget:set_markup(markup.font(theme.font,
+                markup(theme.nord9, date_text .. " ")
+                .. markup(theme.nord12, ">")
+                .. markup(theme.nord8, " " .. time_text .. " ")
+            ))
+        end
+    )
+
+    local clock_widget = wibox.widget {
+        wibox.widget.imagebox(theme.widget_clock),
+        clock,
+        layout = wibox.layout.align.horizontal,
     }
-})
+
+    return Clockenstein.new(clock_widget, {
+        font = theme.font,
+        fg = theme.nord4,
+        bg = theme.nord0,
+        bg_alt = theme.nord1,
+        accent = theme.nord8,
+        border = theme.nord1,
+        muted = theme.nord3,
+        green = theme.nord14,
+        red = theme.nord11,
+        screen = s,
+    })
+end
 
 -- CPU with Nord colors
 local cpuicon = wibox.widget.imagebox(theme.widget_cpu)
@@ -271,6 +292,7 @@ theme.mpd = lain.widget.mpd({
 local weathericon = wibox.widget.imagebox(theme.widget_weather)
 
 function theme.at_screen_connect(s)
+    local clockenstein = create_clockenstein_for_screen(s)
     -- Quake application
     s.quake = lain.util.quake({ app = _G.terminal })
 
@@ -345,8 +367,7 @@ function theme.at_screen_connect(s)
             weathericon,
             beautiful.weather_widget,
             --
-            clockicon,
-            mytextclock,
+            clockenstein.widget,
         },
     }
 
