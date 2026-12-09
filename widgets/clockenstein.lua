@@ -491,6 +491,7 @@ function M.new(clock, options)
         selected_date = os.date("*t"),
         month_year = os.date("%Y"),
         month = tonumber(os.date("%m")),
+        today_key = os.date("%Y-%m-%d"),
         prompt_serial = 0,
         form_active = false,
         event_request_serial = 0,
@@ -700,11 +701,82 @@ function M.new(clock, options)
             self:refresh_alarms()
         end,
     })
+    self:schedule_midnight_refresh()
 
     self:apply_display_metrics(options.screen)
     self:refresh_events()
 
     return self
+end
+
+function M:handle_day_change()
+    local today = os.date("*t")
+    local today_key = os.date("%Y-%m-%d")
+    local previous_today_key = self.today_key
+
+    if not previous_today_key or previous_today_key == today_key then
+        self.today_key = today_key
+        return
+    end
+
+    self.today_key = today_key
+
+    -- Follow the new day only while the calendar was still showing the
+    -- previous current day. Preserve dates selected by the user.
+    local selected_follows_today =
+        date_key(local_midnight(self.selected_date)) == previous_today_key
+    local previous_month = self.month
+    local previous_year = self.month_year
+
+    if selected_follows_today then
+        self.selected_date = today
+        self.month = today.month
+        self.month_year = today.year
+    end
+
+    local month_changed = self.month ~= previous_month
+        or self.month_year ~= previous_year
+
+    -- The calendar also highlights today, even when the user has selected
+    -- another date. Invalidate only the calendar body; leave the alarm page
+    -- and its cached rendering alone.
+    if self.page == "calendar" or self.rendered_body_page == "calendar" then
+        self.body_dirty = true
+        if self.page == "calendar" and self.popup.visible then
+            self:render_body()
+        end
+    end
+
+    -- The event query covers the displayed month's calendar grid. Fetch a
+    -- new range only when automatic day-following crossed a month boundary.
+    if month_changed then
+        self:refresh_events()
+    end
+end
+
+function M:schedule_midnight_refresh()
+    local now = os.time()
+    local current = os.date("*t", now)
+    local next_midnight = os.time({
+        year = current.year,
+        month = current.month,
+        day = current.day + 1,
+        hour = 0,
+        min = 0,
+        sec = 1,
+    })
+
+    self.midnight_timer = gears.timer({
+        timeout = math.max(1, next_midnight - now),
+        single_shot = true,
+        autostart = true,
+        callback = function()
+            -- Re-arm first so the next boundary is still scheduled even if
+            -- rendering or an event refresh encounters an error.
+            self:schedule_midnight_refresh()
+            self:handle_day_change()
+        end,
+    })
 end
 
 function M:subscribe_dbus()
