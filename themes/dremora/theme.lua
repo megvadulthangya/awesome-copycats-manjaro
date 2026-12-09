@@ -119,19 +119,29 @@ local white      = theme.nord6  -- Active text (bright white)
 local gray       = theme.nord4  -- Inactive text (lighter Nord gray - nord4)
 local blue       = theme.nord9  -- Blue for active elements
 
--- Textclock with Nord colors - inactive parts in lighter gray, active in white
-local mytextclock = wibox.widget.textclock(markup(gray, " %a")
-.. markup(white, " %d ") .. markup(gray, "%b ") ..  markup(white, "%H:%M "))
-mytextclock.font = theme.font
+-- Clockenstein calendar and alarm integration
+local Clockenstein = require("widgets.clockenstein")
 
--- Calendar with Nord colors
-theme.cal = lain.widget.cal({
-    attach_to = { mytextclock },
-    notification_preset = {
+local function create_clockenstein_for_screen(s)
+    local clock = wibox.widget.textclock(markup(gray, " %a")
+        .. markup(white, " %d ")
+        .. markup(gray, "%b ")
+        .. markup(white, "%H:%M "))
+    clock.font = theme.font
+
+    return Clockenstein.new(clock, {
         font = "Terminus 11",
-        fg   = white,
-        bg   = theme.nord1
-}})
+        fg = white,
+        bg = theme.nord1,
+        bg_alt = theme.nord2,
+        accent = blue,
+        border = theme.nord3,
+        muted = gray,
+        green = theme.nord14,
+        red = theme.nord11,
+        screen = s,
+    })
+end
 
 -- MPD with Nord colors
 theme.mpd = lain.widget.mpd({
@@ -211,6 +221,7 @@ local arrl_pre  = separators.arrow_right("alpha", theme.nord1)
 local arrl_post = separators.arrow_right(theme.nord1, "alpha")
 
 function theme.at_screen_connect(s)
+    local clockenstein = create_clockenstein_for_screen(s)
     -- Quake application
     s.quake = lain.util.quake({ app = _G.terminal })
 
@@ -276,7 +287,7 @@ function theme.at_screen_connect(s)
             bat.widget,
             theme.volume.widget,
             beautiful.weather_widget, -- Időjárás (Új)
-            mytextclock,
+            clockenstein.widget,
         },
     }
 end
