@@ -12,6 +12,7 @@ local awful = require("awful")
 local wibox = require("wibox")
 local dpi   = require("beautiful.xresources").apply_dpi
 local beautiful = require("beautiful") -- Szükséges a weather és a global wallpaper eléréséhez
+local Clockenstein = require("widgets.clockenstein")
 
 local awesome, client, os = awesome, client, os
 local my_table = gears.table
@@ -109,20 +110,27 @@ local blue   = theme.fg_focus  -- Nord8
 local red    = "#BF616A"       -- Nord11
 local green  = "#A3BE8C"       -- Nord14
 
--- Textclock
---os.setlocale(os.getenv("LANG")) -- to localize the clock
-local mytextclock = wibox.widget.textclock("<span font='Terminus 5'> </span>%H:%M ")
-mytextclock.font = theme.font
+-- Clockenstein
+local function create_clockenstein_for_screen(s)
+    -- Preserve the original Copland clock format and spacing.
+    local clock = wibox.widget.textclock(
+        "<span font='Terminus 5'> </span>%H:%M "
+    )
+    clock.font = theme.font
 
--- Calendar
-theme.cal = lain.widget.cal({
-    attach_to = { mytextclock },
-    notification_preset = {
-        font = "Terminus 11",
-        fg   = theme.fg_normal,
-        bg   = theme.bg_normal
-    }
-})
+    return Clockenstein.new(clock, {
+        font = theme.font,
+        fg = theme.fg_normal,
+        bg = theme.bg_normal,
+        bg_alt = "#3B4252",
+        accent = blue,
+        border = "#3B4252",
+        muted = "#4C566A",
+        green = green,
+        red = red,
+        screen = s,
+    })
+end
 
 -- Mail IMAP check
 --[[ to be set before use
@@ -304,6 +312,8 @@ awful.widget.taglist.filter.all = function (t, args)
 end
 
 function theme.at_screen_connect(s)
+    local clockenstein = create_clockenstein_for_screen(s)
+
     -- Quake application
     s.quake = lain.util.quake({ app = _G.terminal })
 
@@ -375,7 +385,7 @@ function theme.at_screen_connect(s)
             bar_spr,
             beautiful.weather_widget,
             bar_spr,
-            mytextclock,
+            clockenstein.widget,
         },
     }
 end
