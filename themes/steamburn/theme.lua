@@ -12,6 +12,7 @@ local awful = require("awful")
 local wibox = require("wibox")
 local dpi   = require("beautiful.xresources").apply_dpi
 local beautiful = require("beautiful") -- Szükséges a weather és a global wallpaper eléréséhez
+local Clockenstein = require("widgets.clockenstein")
 
 local os = os
 local my_table = gears.table
@@ -109,19 +110,25 @@ theme.layout_txt_centerfair                     = "[centerfair]"
 local markup = lain.util.markup
 local gray   = theme.nord3 
 
--- Textclock
-local mytextclock = wibox.widget.textclock(" %H:%M ")
-mytextclock.font = theme.font
+-- Clockenstein
+local function create_clockenstein_for_screen(s)
+    -- Preserve the original Steamburn clock format and spacing.
+    local clock = wibox.widget.textclock(" %H:%M ")
+    clock.font = theme.font
 
--- Calendar
-theme.cal = lain.widget.cal({
-    attach_to = { mytextclock },
-    notification_preset = {
-        font = "Terminus 11",
-        fg   = theme.fg_normal,
-        bg   = theme.bg_normal
-    }
-})
+    return Clockenstein.new(clock, {
+        font = theme.font,
+        fg = theme.fg_normal,
+        bg = theme.bg_normal,
+        bg_alt = theme.nord1,
+        accent = theme.fg_focus,
+        border = theme.nord2,
+        muted = theme.nord3,
+        green = theme.nord14,
+        red = theme.nord11,
+        screen = s,
+    })
+end
 
 -- MPD
 theme.mpd = lain.widget.mpd({
@@ -211,6 +218,8 @@ local function update_txt_layoutbox(s)
 end
 
 function theme.at_screen_connect(s)
+    local clockenstein = create_clockenstein_for_screen(s)
+
     s.quake = lain.util.quake({ app = _G.terminal })
 
     -- OKOS HÁTTÉRKÉP BEÁLLÍTÁS
@@ -281,7 +290,7 @@ function theme.at_screen_connect(s)
             net.widget, -- Hálózat (Új)
             theme.volume.widget,
             beautiful.weather_widget, -- Időjárás (Új)
-            mytextclock
+            clockenstein.widget
         },
     }
     -- ALSÓ SÁV KÓDJA TELJESEN TÖRÖLVE!
