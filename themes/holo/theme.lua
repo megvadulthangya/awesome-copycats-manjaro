@@ -136,27 +136,52 @@ local markup = lain.util.markup
 local blue   = theme.nord8  -- Changed from #80CCE6 to nord8
 local space3 = markup.font("Roboto 3", " ")
 
--- Clock
-local mytextclock = wibox.widget.textclock(markup(theme.nord4, space3 .. "%H:%M    " .. markup.font("Roboto 4", " ")))
-mytextclock.font = theme.font
-local clock_icon = wibox.widget.imagebox(theme.clock)
-local clockbg = wibox.container.background(mytextclock, theme.bg_focus, gears.shape.rectangle)
-local clockwidget = wibox.container.margin(clockbg, dpi(0), dpi(3), dpi(5), dpi(5))
+-- Clockenstein calendar and alarm integration
+local Clockenstein = require("widgets.clockenstein")
 
--- Calendar
-local mytextcalendar = wibox.widget.textclock(markup.fontfg(theme.font, theme.nord4, space3 .. "%d %b " .. markup.font("Roboto 5", " ")))
-local calendar_icon = wibox.widget.imagebox(theme.calendar)
-local calbg = wibox.container.background(mytextcalendar, theme.bg_focus, gears.shape.rectangle)
-local calendarwidget = wibox.container.margin(calbg, dpi(0), dpi(0), dpi(5), dpi(5))
-theme.cal = lain.widget.cal({
-    attach_to = { mytextclock, mytextcalendar },
-    notification_preset = {
+local function create_clockenstein_for_screen(s)
+    -- Preserve the original Holo date and time widgets and their styling.
+    local mytextclock = wibox.widget.textclock(markup(theme.nord4,
+        space3 .. "%H:%M    " .. markup.font("Roboto 4", " ")))
+    mytextclock.font = theme.font
+
+    local clock_icon = wibox.widget.imagebox(theme.clock)
+    local clockbg = wibox.container.background(
+        mytextclock, theme.bg_focus, gears.shape.rectangle)
+    local clockwidget = wibox.container.margin(
+        clockbg, dpi(0), dpi(3), dpi(5), dpi(5))
+
+    local mytextcalendar = wibox.widget.textclock(markup.fontfg(
+        theme.font, theme.nord4,
+        space3 .. "%d %b " .. markup.font("Roboto 5", " ")))
+    local calendar_icon = wibox.widget.imagebox(theme.calendar)
+    local calbg = wibox.container.background(
+        mytextcalendar, theme.bg_focus, gears.shape.rectangle)
+    local calendarwidget = wibox.container.margin(
+        calbg, dpi(0), dpi(0), dpi(5), dpi(5))
+
+    -- Keep the original panel order: calendar first, then the clock.
+    local clock = wibox.widget {
+        calendar_icon,
+        calendarwidget,
+        clock_icon,
+        clockwidget,
+        layout = wibox.layout.fixed.horizontal,
+    }
+
+    return Clockenstein.new(clock, {
+        font = theme.font,
         fg = theme.nord4,
         bg = theme.bg_normal,
-        position = "bottom_right",
-        font = "Monospace 10"
-    }
-})
+        bg_alt = theme.bg_focus,
+        accent = theme.nord8,
+        border = theme.nord3,
+        muted = theme.nord3,
+        green = theme.nord14,
+        red = theme.nord11,
+        screen = s,
+    })
+end
 
 -- Mail IMAP check
 --[[ to be set before use
@@ -331,6 +356,7 @@ local barcolor  = gears.color({
 })
 
 function theme.at_screen_connect(s)
+    local clockenstein = create_clockenstein_for_screen(s)
     -- Quake application
     s.quake = lain.util.quake({ app = _G.terminal })
 
@@ -415,11 +441,7 @@ function theme.at_screen_connect(s)
             -- WEATHER WIDGET FELSŐ SÁV (Itt van helye)
             weatherwidget,
             spr_very_small,
-            calendar_icon,
-            calendarwidget,
-            --
-            clock_icon,
-            clockwidget,
+            clockenstein.widget,
         },
     }
 
