@@ -99,13 +99,13 @@ local chosen_theme = themes[7] -- 7 is powerarrow-dark
 **Rainbow**
 ![Rainbow](screenshots/rainbow.png)
 
-**Holo**, requested by amouly
+**Holo**
 ![Holo](screenshots/holo.png)
 
 **Copland**, inspired by foozer
 ![Copland](screenshots/copland.png)
 
-**Vertex**, requested by swordfischer
+**Vertex**
 ![Vertex](screenshots/vertex.png)
 
 ---
