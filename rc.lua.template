@@ -46,7 +46,7 @@ local hotkeys_popup = require("awful.hotkeys_popup")
                       require("awful.hotkeys_popup.keys")
 
 -- Betöltjük a widget modulokat (pl. időjárás)
-local weather_widget = require("widgets.weather")
+local weather = require("widgets.weather")
 -- }}}
 
 -- {{{ Error handling
@@ -121,7 +121,7 @@ beautiful.init(string.format("/usr/share/awesome/themes/%s/theme.lua", chosen_th
 beautiful.wallpaper = nil
 
 -- Időjárás widget csatlakoztatása a témához
-beautiful.weather_widget = weather_widget
+beautiful.weather_widget = weather.widget
 
 -- ===================================================================
 -- TAG PERSISTENCE (awesome-retain)

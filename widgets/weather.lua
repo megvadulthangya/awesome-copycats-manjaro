@@ -1,16 +1,21 @@
 -- widgets/weather.lua
 local awful = require("awful")
 local wibox = require("wibox")
-local beautiful = require("beautiful")
 
 -- ============================================================================
 -- WEATHER WIDGET BEÁLLÍTÁS (Dinamikus Nyelv)
 -- ============================================================================
+local M = {}
 local weather_widget = wibox.widget.textbox()
 
 -- 2. Nyelv érzékelése
 local sys_lang = os.getenv("LANG") or "en"
 local lang_code = string.sub(sys_lang, 1, 2) 
+
+-- Open the weather forecast in the browser.
+local function open_weather()
+    awful.spawn("xdg-open https://wttr.in?lang=" .. lang_code)
+end
 
 -- 3. Parancs összeállítása
 local weather_cmd = "curl -s 'wttr.in?format=%t+%C&lang=" .. lang_code .. "'"
@@ -29,8 +34,11 @@ awful.widget.watch(
 -- 5. Kattintás
 weather_widget:connect_signal("button::press", function(_, _, _, button)
     if button == 1 then 
-        awful.spawn("xdg-open https://wttr.in?lang=" .. lang_code) 
+        open_weather()
     end
 end)
 
-return weather_widget
+M.widget = weather_widget
+M.open = open_weather
+
+return M

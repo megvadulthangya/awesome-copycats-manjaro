@@ -6,6 +6,7 @@ local beautiful = require("beautiful")
 local lain = require("lain")
 local hotkeys_popup = require("awful.hotkeys_popup")
 local scratch = require("modules.scratch") -- Itt már az új helyről tölti be!
+local weather = require("widgets.weather")
 local mytable = gears.table
 
 -- Helper for volume actions with dunst OSD + optional wibar widget refresh.
@@ -211,8 +212,8 @@ keys.globalkeys = mytable.join(
         end
     end,
               {description = "open Clockenstein calendar", group = "widgets"}),
-    awful.key({ _G.altkey, }, "w", function () if beautiful.weather then beautiful.weather.show(7) end end,
-              {description = "show weather", group = "widgets"}),
+    awful.key({ _G.altkey, }, "w", weather.open,
+              {description = "open weather forecast", group = "widgets"}),
 
     -- Screen brightness (with dunst OSD)
     awful.key({ }, "XF86MonBrightnessUp", function () awful.spawn("/usr/local/bin/brightness-osd.sh up") end,
