@@ -854,12 +854,14 @@ function M:apply_display_metrics(target_screen)
         tostring(workarea.height),
     }, ":")
 
+    self.display_screen = target_screen
+    target_screen.clockenstein = self
+
     if self.display_metrics_key == metrics_key then
         return false
     end
     self.display_metrics_key = metrics_key
 
-    self.display_screen = target_screen
     self.popup.screen = target_screen
     self.colors._layout_scale = layout_scale
     self.colors._text_scale = text_scale
@@ -1174,24 +1176,39 @@ function M:update_panel_indicator()
     )
 end
 
-function M:show_calendar_page(anchor_geometry)
+function M:show_calendar_page(anchor_geometry, target_screen, center_on_screen)
     self.close_timer:stop()
     self.page = "calendar"
-    self:apply_display_metrics()
+    self:apply_display_metrics(target_screen)
     self:render_tabs()
     self:ensure_body()
 
-    anchor_geometry = anchor_geometry or self.clock_anchor_geometry or self.anchor_geometry
-    if type(anchor_geometry) == "table"
+    if not center_on_screen then
+        anchor_geometry = anchor_geometry or self.clock_anchor_geometry or self.anchor_geometry
+    end
+
+    local has_anchor = type(anchor_geometry) == "table"
         and type(anchor_geometry.x) == "number"
         and type(anchor_geometry.y) == "number"
         and type(anchor_geometry.width) == "number"
-        and type(anchor_geometry.height) == "number" then
+        and type(anchor_geometry.height) == "number"
+
+    if has_anchor then
         self.clock_anchor_geometry = anchor_geometry
         self.anchor_geometry = anchor_geometry
+        self:show_popup_at(anchor_geometry)
+    else
+        local popup_screen = target_screen or self.display_screen or awful.screen.focused()
+        if popup_screen then
+            self.popup.screen = popup_screen
+            awful.placement.centered(self.popup, {
+                parent = popup_screen,
+                honor_workarea = true,
+            })
+        end
+        self.popup.visible = true
     end
 
-    self:show_popup_at(anchor_geometry)
     if not self.events_loaded and not self.events_pending then
         self:refresh_events()
     end

@@ -204,8 +204,13 @@ keys.globalkeys = mytable.join(
     {description = "toggle quake terminal", group = "launcher"}),
 
     -- Widgets popups
-    awful.key({ _G.altkey, }, "c", function () if beautiful.cal then beautiful.cal.show(7) end end,
-              {description = "show calendar", group = "widgets"}),
+    awful.key({ _G.altkey, }, "c", function ()
+        local s = awful.screen.focused()
+        if s and s.clockenstein then
+            s.clockenstein:show_calendar_page(nil, s, true)
+        end
+    end,
+              {description = "open Clockenstein calendar", group = "widgets"}),
     awful.key({ _G.altkey, }, "h", function () if beautiful.fs then beautiful.fs.show(7) end end,
               {description = "show filesystem", group = "widgets"}),
     awful.key({ _G.altkey, }, "w", function () if beautiful.weather then beautiful.weather.show(7) end end,
