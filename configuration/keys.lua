@@ -211,8 +211,6 @@ keys.globalkeys = mytable.join(
         end
     end,
               {description = "open Clockenstein calendar", group = "widgets"}),
-    awful.key({ _G.altkey, }, "h", function () if beautiful.fs then beautiful.fs.show(7) end end,
-              {description = "show filesystem", group = "widgets"}),
     awful.key({ _G.altkey, }, "w", function () if beautiful.weather then beautiful.weather.show(7) end end,
               {description = "show weather", group = "widgets"}),
 
